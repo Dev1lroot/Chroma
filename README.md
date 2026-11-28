@@ -1,6 +1,6 @@
 # Dev1lroot Software: Chroma
 
-**Chroma** is part of the Dev1lroot Software ecosystem. It was formerly known as PixelForge.
+**Chroma** was formerly known as PixelForge.
 
 A native Linux image editor (C++17 / Qt 6) that reproduces the classic
 Paint.NET 3.x workflow: floating translucent tool windows, the two-row toolbar with
@@ -232,10 +232,6 @@ directories above.
 ## License
 
 Copyright (C) 2026 David Eichendorf
-
-Chroma was created by David Eichendorf and is developed, maintained and officially
-distributed by **Dev1lroot Software**, the project's legal successor. The project is and
-stays free and open source software.
 
 Chroma is free software: you can redistribute it and/or modify it under the terms
 of the GNU General Public License as published by the Free Software Foundation, either
