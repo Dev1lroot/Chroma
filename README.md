@@ -17,6 +17,9 @@ stored as **OpenRaster (.ora)**, the open format shared with GIMP, Krita and MyP
 
 Requirements: Qt 6 (Widgets, PrintSupport), zlib, CMake ≥ 3.20, a C++17 compiler.
 
+Quick way: `./build.sh` (add `test`, `install`, `run`, `clean` or `debug`; see `./build.sh --help`).
+Or by hand:
+
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
