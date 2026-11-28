@@ -2765,6 +2765,8 @@ void MainWindow::showAbout()
                           "adjustments and effects.</p>"
                           "<p>Layered documents are saved as OpenRaster (.ora), an open format "
                           "shared with GIMP, Krita and MyPaint.</p>"
+                          "<p>Copyright &copy; 2026 David Eichendorf.<br>"
+                          "Published by Dev1lroot Software, which inherits the rights from its author.</p>"
                           "<p>Chroma is free software, licensed under the GNU General Public License "
                           "version 3 or later.</p>"
                           "<p>Built with Qt %1.</p>").arg(qVersion()));

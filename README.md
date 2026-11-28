@@ -231,7 +231,10 @@ directories above.
 
 ## License
 
-Copyright (C) 2026 Dev1lroot (Dev1lroot Software)
+Copyright (C) 2026 David Eichendorf
+
+Chroma is published under the Dev1lroot Software label; Dev1lroot Software inherits
+the rights from its author, David Eichendorf.
 
 Chroma is free software: you can redistribute it and/or modify it under the terms
 of the GNU General Public License as published by the Free Software Foundation, either
