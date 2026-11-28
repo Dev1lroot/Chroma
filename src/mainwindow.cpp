@@ -245,7 +245,7 @@ void ImageTabs::leaveEvent(QEvent *)
 
 MainWindow::MainWindow()
 {
-    setWindowIcon(QIcon::fromTheme("chroma", Icons::get("brush")));
+    setWindowIcon(QIcon(":/chroma.png").isNull() ? Icons::get("brush") : QIcon(":/chroma.png"));
     setAcceptDrops(true);
     m_tools = createTools(this);
     QSettings s(kOrgName, kAppName);

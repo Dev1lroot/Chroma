@@ -6,6 +6,7 @@
 #include <QCommandLineParser>
 #include <QTimer>
 #include <QSettings>
+#include <QIcon>
 
 int main(int argc, char *argv[])
 {
@@ -14,6 +15,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName("Dev1lroot Software");
     QApplication::setApplicationVersion("1.1");
     QApplication::setDesktopFileName("chroma");
+    QApplication::setWindowIcon(QIcon(":/chroma.png"));        // embedded via data/chroma.qrc
 
     // carry settings over from the PixelForge days (recent files, window layout, tool options)
     {

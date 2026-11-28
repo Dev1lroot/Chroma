@@ -4,6 +4,7 @@ project(Chroma VERSION 1.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
 include(GNUInstallDirs)
 
@@ -22,7 +23,7 @@ target_include_directories(chromacore PUBLIC src)
 target_link_libraries(chromacore PUBLIC Qt6::Widgets Qt6::PrintSupport ZLIB::ZLIB)
 target_compile_options(chromacore PRIVATE -Wall -Wno-unused-parameter)
 
-add_executable(chroma src/main.cpp)
+add_executable(chroma src/main.cpp data/chroma.qrc)          # app icon embedded for the window
 target_link_libraries(chroma PRIVATE chromacore)
 
 # ---- plugins (only need src/pluginapi.h and Qt)
@@ -79,7 +80,7 @@ install(TARGETS chroma RUNTIME DESTINATION bin)
 # desktop integration: launcher, "Open With" for image types, app icon
 configure_file(data/chroma.desktop.in ${CMAKE_BINARY_DIR}/chroma.desktop @ONLY)
 install(FILES ${CMAKE_BINARY_DIR}/chroma.desktop DESTINATION share/applications)
-install(FILES data/chroma.svg DESTINATION share/icons/hicolor/scalable/apps)
+install(FILES data/chroma.png DESTINATION share/icons/hicolor/512x512/apps)
 # refresh the desktop's caches so the app shows up right away (skipped when packaging with DESTDIR)
 install(CODE [[
   if("$ENV{DESTDIR}" STREQUAL "")
