@@ -97,6 +97,7 @@ private:
     Layer m_orig;
     QLineEdit *m_name;
     QCheckBox *m_visible;
+    QCheckBox *m_mask;
     QComboBox *m_blend;
     QSlider *m_opSlider;
     QSpinBox *m_opSpin;

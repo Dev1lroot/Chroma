@@ -146,6 +146,9 @@ QByteArray png(const QImage &img)
 
 namespace Ora {
 
+// namespace for OpenRaster extensions of our own (unknown attributes are ignored by other apps)
+static const QString kChromaNs = QStringLiteral("https://github.com/Dev1lroot/Chroma/ora");
+
 bool save(const QString &path, const QVector<Layer> &layers, const QSize &size, double dpi, const QImage &merged,
           QString *error)
 {
@@ -162,6 +165,7 @@ bool save(const QString &path, const QVector<Layer> &layers, const QSize &size, 
         w.writeAttribute("h", QString::number(size.height()));
         w.writeAttribute("xres", QString::number(dpi));
         w.writeAttribute("yres", QString::number(dpi));
+        w.writeNamespace(kChromaNs, "chroma");
         w.writeStartElement("stack");
         for (int i = layers.size() - 1; i >= 0; --i) {
             const Layer &l = layers[i];
@@ -173,6 +177,8 @@ bool save(const QString &path, const QVector<Layer> &layers, const QSize &size, 
             w.writeAttribute("opacity", QString::number(l.opacity / 255.0, 'f', 4));
             w.writeAttribute("visibility", l.visible ? "visible" : "hidden");
             w.writeAttribute("composite-op", blendModeSvgOp(l.blend));
+            if (l.alphaMask)
+                w.writeAttribute(kChromaNs, "alpha-mask", "true");    // extension: masks the layer above
             w.writeEndElement();
         }
         w.writeEndElement();
@@ -226,6 +232,7 @@ bool load(const QString &path, QVector<Layer> &layers, QSize &size, double &dpi,
             l.visible = a.value("visibility").toString() != "hidden";
             l.opacity = a.hasAttribute("opacity") ? int(a.value("opacity").toDouble() * 255 + 0.5) : 255;
             l.blend = blendModeFromSvgOp(a.value("composite-op").toString());
+            l.alphaMask = a.value(kChromaNs, "alpha-mask") == QLatin1String("true");
             QImage src = QImage::fromData(files.value(a.value("src").toString()));
             QImage img(size, QImage::Format_ARGB32_Premultiplied);
             img.fill(Qt::transparent);

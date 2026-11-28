@@ -309,6 +309,10 @@ LayerPropertiesDialog::LayerPropertiesDialog(Document *doc, QWidget *parent) : Q
     m_visible->setChecked(m_orig.visible);
     f->addRow(tr("Name:"), m_name);
     f->addRow(QString(), m_visible);
+    m_mask = new QCheckBox(tr("Use as alpha mask for the layer above"));
+    m_mask->setToolTip(tr("The layer is not drawn; its transparency masks the next layer up."));
+    m_mask->setChecked(m_orig.alphaMask);
+    f->addRow(QString(), m_mask);
     v->addWidget(gen);
 
     auto *bl = new QGroupBox(tr("Blending"));
@@ -335,6 +339,7 @@ LayerPropertiesDialog::LayerPropertiesDialog(Document *doc, QWidget *parent) : Q
     connect(m_opSpin, qOverload<int>(&QSpinBox::valueChanged), m_opSlider, &QSlider::setValue);
     connect(m_opSpin, qOverload<int>(&QSpinBox::valueChanged), this, &LayerPropertiesDialog::apply);
     connect(m_visible, &QCheckBox::toggled, this, &LayerPropertiesDialog::apply);
+    connect(m_mask, &QCheckBox::toggled, this, &LayerPropertiesDialog::apply);
     connect(m_blend, qOverload<int>(&QComboBox::currentIndexChanged), this, &LayerPropertiesDialog::apply);
     connect(m_name, &QLineEdit::textChanged, this, &LayerPropertiesDialog::apply);
     setMinimumWidth(340);
@@ -345,6 +350,7 @@ void LayerPropertiesDialog::apply()
     Layer &l = m_doc->activeLayer();
     l.name = m_name->text();
     l.visible = m_visible->isChecked();
+    l.alphaMask = m_mask->isChecked();
     l.blend = BlendMode(m_blend->currentIndex());
     l.opacity = m_opSpin->value();
     m_doc->notifyStructureChanged();
@@ -353,7 +359,7 @@ void LayerPropertiesDialog::apply()
 bool LayerPropertiesDialog::changed() const
 {
     const Layer &l = m_doc->activeLayer();
-    return l.name != m_orig.name || l.visible != m_orig.visible || l.blend != m_orig.blend || l.opacity != m_orig.opacity;
+    return l.name != m_orig.name || l.visible != m_orig.visible || l.alphaMask != m_orig.alphaMask || l.blend != m_orig.blend || l.opacity != m_orig.opacity;
 }
 
 void LayerPropertiesDialog::done(int r)
@@ -362,6 +368,7 @@ void LayerPropertiesDialog::done(int r)
         Layer &l = m_doc->activeLayer();
         l.name = m_orig.name;
         l.visible = m_orig.visible;
+        l.alphaMask = m_orig.alphaMask;
         l.blend = m_orig.blend;
         l.opacity = m_orig.opacity;
         m_doc->notifyStructureChanged();

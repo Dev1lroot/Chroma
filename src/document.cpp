@@ -124,6 +124,51 @@ void blendLayer(QImage &dst, const Layer &layer, const QRect &rect)
     }
 }
 
+Layer maskedLayer(const Layer &layer, const Layer &mask, const QRect &rect)
+{
+    Layer out = layer;
+    out.alphaMask = false;
+    if (!mask.visible)
+        return out;
+    QRect r = rect.intersected(layer.image.rect()).intersected(mask.image.rect());
+    out.image = QImage(layer.image.size(), QImage::Format_ARGB32_Premultiplied);
+    out.image.fill(Qt::transparent);
+    if (r.isEmpty())
+        return out;
+    QPainter p(&out.image);
+    p.setCompositionMode(QPainter::CompositionMode_Source);
+    p.drawImage(r.topLeft(), layer.image, r);
+    p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+    p.setOpacity(mask.opacity / 255.0);
+    p.drawImage(r.topLeft(), mask.image, r);
+    return out;
+}
+
+void compositeLayers(QImage &dst, const QVector<Layer> &layers, const QRect &rect)
+{
+    const QRect r = rect.intersected(dst.rect());
+    if (r.isEmpty())
+        return;
+    for (int i = 0; i < layers.size(); ++i) {
+        const Layer &l = layers[i];
+        if (l.alphaMask)
+            continue;                                   // masks are never drawn themselves
+        if (i > 0 && layers[i - 1].alphaMask && layers[i - 1].visible) {
+            if (!l.visible || l.opacity <= 0)
+                continue;
+            // work on the dirty rect only: a view into dst and a masked copy of just that area
+            QImage sub(dst.scanLine(r.top()) + r.left() * 4, r.width(), r.height(), dst.bytesPerLine(), dst.format());
+            Layer part = l;
+            part.image = l.image.copy(r);
+            Layer m = layers[i - 1];
+            m.image = m.image.copy(r);
+            blendLayer(sub, maskedLayer(part, m, part.image.rect()), sub.rect());
+        } else {
+            blendLayer(dst, l, r);
+        }
+    }
+}
+
 Document::Document(const QSize &size, const QColor &background, QObject *parent)
     : QObject(parent), m_size(size)
 {
@@ -235,8 +280,7 @@ const QImage &Document::composite()
             p.setCompositionMode(QPainter::CompositionMode_Source);
             p.fillRect(r, Qt::transparent);
         }
-        for (const Layer &l : m_layers)
-            blendLayer(m_composite, l, r);
+        compositeLayers(m_composite, m_layers, r);
         m_dirty = QRect();
     }
     return m_composite;
@@ -253,8 +297,7 @@ QImage Document::flattened() const
 {
     QImage out(m_size, QImage::Format_ARGB32_Premultiplied);
     out.fill(Qt::transparent);
-    for (const Layer &l : m_layers)
-        blendLayer(out, l, rect());
+    compositeLayers(out, m_layers, rect());
     return out;
 }
 

@@ -479,7 +479,9 @@ void LayersPanel::rebuild()
         int n = m_doc->layerCount();
         for (int row = 0; row < n; ++row) {
             const Layer &l = m_doc->layer(n - 1 - row);
-            auto *it = new QListWidgetItem(l.name);
+            auto *it = new QListWidgetItem(l.alphaMask ? tr("%1 (alpha mask)").arg(l.name) : l.name);
+            if (l.alphaMask)
+                it->setToolTip(tr("Alpha mask: not drawn, its transparency masks the layer above"));
             it->setData(Qt::DecorationRole,
                         l.image.scaled(kThumb * 4 / 3, kThumb, Qt::KeepAspectRatio, Qt::SmoothTransformation));
             it->setData(Qt::CheckStateRole, l.visible ? Qt::Checked : Qt::Unchecked);

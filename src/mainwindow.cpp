@@ -320,6 +320,7 @@ void MainWindow::createActions()
     connect(m_actions["save"], &QAction::triggered, this, [this] { fileSave(); });
     act("saveas", tr("Save &As..."), "save", QKeySequence("Ctrl+Shift+S"));
     connect(m_actions["saveas"], &QAction::triggered, this, [this] { fileSaveAs(); });
+    act("exportsel", tr("&Export Selection As..."), "save", QKeySequence("Ctrl+Alt+S"), &MainWindow::fileExportSelection);
     act("close", tr("&Close"), "close", QKeySequence("Ctrl+W"), &MainWindow::fileClose);
     act("print", tr("&Print..."), "print", QKeySequence::Print, &MainWindow::filePrint);
     act("exit", tr("E&xit"), QString(), QKeySequence("Ctrl+Q"));
@@ -392,6 +393,9 @@ void MainWindow::createActions()
     act("layerfliph", tr("Flip &Horizontal"), "fliph", QKeySequence(), &MainWindow::layerFlipH);
     act("layerflipv", tr("Flip &Vertical"), "flipv", QKeySequence(), &MainWindow::layerFlipV);
     act("layerrotate", tr("&Rotate / Zoom..."), "rotatezoom", QKeySequence("Ctrl+Shift+Z"), &MainWindow::layerRotateZoom);
+    QAction *mask = act("layermask", tr("Use as &Alpha Mask for Layer Above"), "layerprops", QKeySequence(),
+                        &MainWindow::layerToggleAlphaMask);
+    mask->setCheckable(true);
     act("layerprops", tr("Layer &Properties..."), "layerprops", QKeySequence(Qt::Key_F4), &MainWindow::showLayerProperties);
     act("layernormal", tr("Create &Normal Map Layer..."), "normalmap", QKeySequence(), &MainWindow::layerCreateNormalMap);
     act("layerup", tr("Move Layer &Up"), "layerup", QKeySequence(), &MainWindow::layerMoveUp);
@@ -465,7 +469,7 @@ QWidget *MainWindow::createTopArea()
     file->addSeparator();
     file->addActions({A("close")});
     file->addSeparator();
-    file->addActions({A("save"), A("saveas")});
+    file->addActions({A("save"), A("saveas"), A("exportsel")});
     file->addSeparator();
     file->addAction(A("print"));
     file->addSeparator();
@@ -509,6 +513,7 @@ QWidget *MainWindow::createTopArea()
     layers->addSeparator();
     layers->addActions({A("layerfliph"), A("layerflipv"), A("layerrotate")});
     layers->addAction(A("layernormal"));
+    layers->addAction(A("layermask"));
     layers->addSeparator();
     layers->addActions({A("layerup"), A("layerdown")});
     layers->addSeparator();
@@ -1389,6 +1394,12 @@ void MainWindow::updateActions()
     m_actions["histlast"]->setEnabled(has && d->canRedo());
     m_actions["layerdelete"]->setEnabled(has && d->layerCount() > 1);
     m_actions["layermerge"]->setEnabled(has && d->activeIndex() > 0);
+    m_actions["exportsel"]->setEnabled(has);
+    m_actions["layermask"]->setEnabled(has);
+    {
+        QSignalBlocker b(m_actions["layermask"]);
+        m_actions["layermask"]->setChecked(has && d->activeLayer().alphaMask);
+    }
     m_actions["layerup"]->setEnabled(has && d->activeIndex() < d->layerCount() - 1);
     m_actions["layerdown"]->setEnabled(has && d->activeIndex() > 0);
     m_actions["flatten"]->setEnabled(has && d->layerCount() > 1);
@@ -1761,12 +1772,8 @@ bool MainWindow::fileSave()
     return saveDocument(d, d->filePath);
 }
 
-bool MainWindow::fileSaveAs()
+QStringList MainWindow::imageSaveFilters() const
 {
-    Document *d = document();
-    if (!d)
-        return false;
-    commitTool();
     QStringList filters = {tr("OpenRaster (*.ora)"), tr("PNG (*.png)")};
     auto fmts = QImageWriter::supportedImageFormats();
     if (fmts.contains("jpg")) filters << tr("JPEG (*.jpg *.jpeg *.jpe *.jfif)");
@@ -1776,6 +1783,100 @@ bool MainWindow::fileSaveAs()
     if (fmts.contains("gif")) filters << tr("GIF (*.gif)");
     if (fmts.contains("ico")) filters << tr("Icon (*.ico)");
     if (fmts.contains("tga")) filters << tr("TGA (*.tga)");
+    return filters;
+}
+
+void MainWindow::fileExportSelection()
+{
+    Document *d = document();
+    if (!d)
+        return;
+    commitTool();
+    bool merged = true;
+    if (d->layerCount() > 1) {
+        QMessageBox box(QMessageBox::Question, tr("Export Selection"),
+                        d->hasSelection() ? tr("Export the selected pixels of:") : tr("Nothing is selected; export the whole canvas of:"),
+                        QMessageBox::Cancel, this);
+        QPushButton *all = box.addButton(tr("&All Layers (Merged)"), QMessageBox::AcceptRole);
+        QPushButton *cur = box.addButton(tr("&Current Layer"), QMessageBox::AcceptRole);
+        box.setDefaultButton(all);
+        box.exec();
+        if (box.clickedButton() != all && box.clickedButton() != cur)
+            return;
+        merged = box.clickedButton() == all;
+    }
+    QImage img = selectionImage(merged ? d->flattened() : d->activeImage());
+    if (img.isNull())
+        return;
+    QStringList filters = imageSaveFilters();
+    filters.removeFirst();                              // a selection is always a single flat image
+    QString selected = filters[0];
+    QString stem = d->filePath.isEmpty() ? tr("Untitled") : QFileInfo(d->filePath).completeBaseName();
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Selection As"),
+                                                m_lastDir + "/" + tr("%1 selection").arg(stem) + ".png",
+                                                filters.join(";;"), &selected);
+    if (path.isEmpty())
+        return;
+    if (QFileInfo(path).suffix().isEmpty()) {
+        QRegularExpression re("\\*\\.(\\w+)");
+        auto m = re.match(selected);
+        path += "." + (m.hasMatch() ? m.captured(1) : QString("png"));
+    }
+    QFileInfo fi(path);
+    if (fi.suffix().toLower() == "ora") {
+        QMessageBox::warning(this, kAppName, tr("Choose an image format such as PNG to export a selection."));
+        return;
+    }
+    m_lastDir = fi.absolutePath();
+    QString err;
+    if (!writeFlatImage(img, path, d->dpi, &err)) {
+        if (!err.isEmpty())
+            QMessageBox::critical(this, kAppName, tr("Could not save %1:\n%2").arg(fi.fileName(), err));
+        return;
+    }
+    setToolStatus(tr("Exported %1 × %2 selection to %3").arg(img.width()).arg(img.height()).arg(fi.fileName()));
+}
+
+bool MainWindow::writeFlatImage(const QImage &imgIn, const QString &path, double dpi, QString *err)
+{
+    const QString ext = QFileInfo(path).suffix().toLower();
+    int quality = -1;
+    if (ext == "jpg" || ext == "jpeg" || ext == "jpe" || ext == "jfif" || ext == "webp") {
+        SaveOptionsDialog dlg(ext == "webp" ? "WebP" : "JPEG", this);
+        if (dlg.exec() != QDialog::Accepted)
+            return false;                               // cancelled: no error text
+        quality = dlg.quality();
+    }
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QImage img = imgIn.convertToFormat(QImage::Format_ARGB32);
+    if (ext == "jpg" || ext == "jpeg" || ext == "jpe" || ext == "jfif" || ext == "bmp") {
+        // formats without alpha: composite over white
+        QImage flat(img.size(), QImage::Format_RGB32);
+        flat.fill(Qt::white);
+        QPainter p(&flat);
+        p.drawImage(0, 0, img);
+        p.end();
+        img = flat;
+    }
+    img.setDotsPerMeterX(int(dpi / 0.0254));
+    img.setDotsPerMeterY(int(dpi / 0.0254));
+    QImageWriter w(path);
+    if (quality > 0)
+        w.setQuality(quality);
+    bool ok = w.write(img);
+    if (!ok && err)
+        *err = w.errorString();
+    QApplication::restoreOverrideCursor();
+    return ok;
+}
+
+bool MainWindow::fileSaveAs()
+{
+    Document *d = document();
+    if (!d)
+        return false;
+    commitTool();
+    QStringList filters = imageSaveFilters();
     QString base = d->filePath.isEmpty() ? m_lastDir + "/" + tr("Untitled") + (d->layerCount() > 1 ? ".ora" : ".png")
                                          : d->filePath;
     QString selected = d->layerCount() > 1 ? filters[0] : filters[1];
@@ -1816,32 +1917,10 @@ bool MainWindow::saveDocument(Document *d, const QString &path)
                 return false;
             imageFlatten();
         }
-        int quality = -1;
-        if (ext == "jpg" || ext == "jpeg" || ext == "jpe" || ext == "jfif" || ext == "webp") {
-            SaveOptionsDialog dlg(ext == "webp" ? "WebP" : "JPEG", this);
-            if (dlg.exec() != QDialog::Accepted)
-                return false;
-            quality = dlg.quality();
-        }
+        ok = writeFlatImage(d->flattened(), path, d->dpi, &err);
+        if (!ok && err.isEmpty())
+            return false;                               // quality dialog cancelled
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        QImage img = d->flattened().convertToFormat(QImage::Format_ARGB32);
-        if (ext == "jpg" || ext == "jpeg" || ext == "jpe" || ext == "jfif" || ext == "bmp") {
-            // formats without alpha: composite over white
-            QImage flat(img.size(), QImage::Format_RGB32);
-            flat.fill(Qt::white);
-            QPainter p(&flat);
-            p.drawImage(0, 0, img);
-            p.end();
-            img = flat;
-        }
-        img.setDotsPerMeterX(int(d->dpi / 0.0254));
-        img.setDotsPerMeterY(int(d->dpi / 0.0254));
-        QImageWriter w(path);
-        if (quality > 0)
-            w.setQuality(quality);
-        ok = w.write(img);
-        if (!ok)
-            err = w.errorString();
     }
     QApplication::restoreOverrideCursor();
     if (!ok) {
@@ -2381,10 +2460,34 @@ void MainWindow::layerMergeDown()
     commitTool();
     QVector<Layer> layers = d->layers();
     int i = d->activeIndex();
-    blendLayer(layers[i - 1].image, layers[i], d->rect());
+    if (layers[i - 1].alphaMask) {
+        // merging onto its own mask bakes the mask in; the layer keeps its blending
+        Layer merged = maskedLayer(layers[i], layers[i - 1], d->rect());
+        merged.name = layers[i - 1].name;
+        layers[i - 1] = merged;
+    } else {
+        if (i > 1 && layers[i - 2].alphaMask) {
+            // the lower layer is masked: draw this one masked the same way so it still looks right
+            Layer top = maskedLayer(layers[i], layers[i - 2], d->rect());
+            blendLayer(layers[i - 1].image, top, d->rect());
+        } else {
+            blendLayer(layers[i - 1].image, layers[i], d->rect());
+        }
+    }
     layers.remove(i);
     d->setLayers(layers, d->size(), i - 1);
     d->pushHistory(tr("Merge Layer Down"), Icons::get("layermerge"));
+}
+
+void MainWindow::layerToggleAlphaMask()
+{
+    Document *d = document();
+    if (!d) return;
+    commitTool();
+    Layer &l = d->activeLayer();
+    l.alphaMask = !l.alphaMask;
+    d->notifyStructureChanged();
+    d->pushHistory(l.alphaMask ? tr("Layer Set as Alpha Mask") : tr("Alpha Mask Removed"), Icons::get("layerprops"));
 }
 
 void MainWindow::layerImport()

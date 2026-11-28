@@ -503,7 +503,8 @@ public:
     quint32 options() const override { return OptSelectionMode | OptFloodMode | OptTolerance; }
     QString helpText() const override
     {
-        return QObject::tr("Magic Wand: Click to select an area of similar color. Ctrl to add, right-click to subtract.");
+        return QObject::tr("Magic Wand: Click to select an area of similar color. Shift-click selects that exact color everywhere. "
+                           "Ctrl to add, right-click to subtract.");
     }
 
     void mousePress(CanvasView *, const ToolEvent &e) override
@@ -513,7 +514,9 @@ public:
         QPoint pt(int(std::floor(e.pos.x())), int(std::floor(e.pos.y())));
         if (!d->rect().contains(pt))
             return;
-        QImage mask = floodRegion(d->activeImage(), pt);
+        // Shift: select exactly this colour everywhere on the layer (global, zero tolerance)
+        QImage mask = (e.mods & Qt::ShiftModifier) ? floodMask(d->activeImage(), pt, 0, true)
+                                                   : floodRegion(d->activeImage(), pt);
         if (mask.isNull())
             return;
         QPainterPath shape = maskToPath(mask);

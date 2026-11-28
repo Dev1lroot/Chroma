@@ -1056,6 +1056,63 @@ int main(int argc, char **argv)
     localPluginTests(w);
 #endif
 
+    std::printf("[shift magic wand, alpha mask layers]\n");
+    {
+        auto *md = new Document(QSize(60, 40), Qt::white);
+        md->resetHistory("New Image", Icons::get("new"));
+        w.addDocument(md);
+        pump();
+        {
+            QPainter p(&md->activeImage());
+            p.fillRect(5, 5, 10, 10, QColor(255, 0, 0));
+            p.fillRect(40, 5, 10, 10, QColor(255, 0, 0));
+            p.fillRect(5, 25, 10, 10, QColor(250, 0, 0));       // close, but not the exact colour
+        }
+        md->invalidate();
+        w.settings().tolerance = 50;
+        w.setActiveTool(ToolId::MagicWand);
+        click({8, 8});
+        CHECK(md->selectionBounds() == QRect(5, 5, 10, 10), "plain click: contiguous fill only");
+        w.action("deselect")->trigger();
+        click({8, 8}, Qt::LeftButton, Qt::ShiftModifier);
+        CHECK(md->hasSelection() && md->selectionBounds() == QRect(5, 5, 45, 10),
+              "shift-click selects the exact colour everywhere");
+        w.action("deselect")->trigger();
+
+        // layer 1 = mask (opaque on the left half), layer 2 = solid blue
+        w.action("layeradd")->trigger();
+        md->activeImage().fill(Qt::transparent);
+        QPainter(&md->activeImage()).fillRect(0, 0, 30, 40, Qt::black);
+        w.action("layermask")->trigger();
+        CHECK(md->layer(1).alphaMask && w.action("layermask")->isChecked(), "layer marked as alpha mask");
+        w.action("layeradd")->trigger();
+        md->activeImage().fill(QColor(0, 0, 255));
+        md->notifyStructureChanged();
+        auto at = [&](int x, int y) { return QColor::fromRgba(md->composite().pixel(x, y)); };
+        CHECK(near(at(20, 38), QColor(0, 0, 255)) && near(at(55, 38), Qt::white), "mask hides the layer above outside it");
+        CHECK(near(QColor::fromRgba(md->flattened().pixel(55, 38)), Qt::white), "flatten honours the mask");
+        md->layer(1).visible = false;
+        md->notifyStructureChanged();
+        CHECK(near(at(55, 38), QColor(0, 0, 255)), "hidden mask has no effect");
+        md->layer(1).visible = true;
+        md->notifyStructureChanged();
+
+        QString mpath = QDir::temp().filePath("pixelforge_selftest_mask.ora");
+        CHECK(Ora::save(mpath, md->layers(), md->size(), md->dpi, md->flattened()), "save masked .ora");
+        QVector<Layer> ml;
+        QSize ms;
+        double mdpi = 0;
+        CHECK(Ora::load(mpath, ml, ms, mdpi) && ml.size() == 3 && ml[1].alphaMask && !ml[2].alphaMask,
+              "ora keeps the alpha mask flag");
+
+        QImage before = md->flattened();
+        w.action("layermerge")->trigger();
+        CHECK(md->layerCount() == 2 && !md->layer(1).alphaMask && md->flattened() == before,
+              "merging onto the mask bakes it in");
+        w.action("undo")->trigger();
+        CHECK(md->layerCount() == 3 && md->layer(1).alphaMask, "undo restores the mask layer");
+    }
+
     std::printf("[performance 4000x3000]\n");
     {
         auto *big = new Document(QSize(4000, 3000), Qt::white);

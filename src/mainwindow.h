@@ -166,6 +166,7 @@ private:
     void updateRecentMenu();
     bool fileSave();
     bool fileSaveAs();
+    void fileExportSelection();
     bool saveDocument(Document *doc, const QString &path);
     void fileClose();
     bool closeDocument(int index);
@@ -186,6 +187,9 @@ private:
     void editEraseSelection();
     void editFillSelection();
     QImage selectionImage(const QImage &src) const;
+    QStringList imageSaveFilters() const;
+    // writes a single flat image (no layers); asks for quality where the format has one
+    bool writeFlatImage(const QImage &img, const QString &path, double dpi, QString *err);
     bool pasteImage(const QImage &img, bool newLayer);
 
     // view
@@ -212,6 +216,7 @@ private:
     void layerDelete();
     void layerDuplicate();
     void layerMergeDown();
+    void layerToggleAlphaMask();
     void layerImport();
     void layerFlipH();
     void layerFlipV();

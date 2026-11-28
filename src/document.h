@@ -21,6 +21,8 @@ struct Layer {
     bool visible = true;
     int opacity = 255;          // 0..255
     BlendMode blend = BlendMode::Normal;
+    // not drawn itself: its alpha (times its opacity) masks the layer directly above it
+    bool alphaMask = false;
 };
 
 struct DocState {
@@ -39,6 +41,10 @@ struct HistoryItem {
 
 // Draws one layer onto dst (premultiplied) within rect r, honouring its blend mode and opacity.
 void blendLayer(QImage &dst, const Layer &layer, const QRect &r);
+// Composites a whole stack (bottom to top) onto dst within r, applying alpha-mask layers.
+void compositeLayers(QImage &dst, const QVector<Layer> &layers, const QRect &r);
+// `layer` with its alpha multiplied by `mask`'s alpha and opacity (a hidden mask has no effect).
+Layer maskedLayer(const Layer &layer, const Layer &mask, const QRect &r);
 
 class Document : public QObject
 {
