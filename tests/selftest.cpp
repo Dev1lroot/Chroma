@@ -1,5 +1,5 @@
 // Headless end-to-end test: drives the real tools with synthetic input.
-// Run with QT_QPA_PLATFORM=offscreen ./pixelforge_selftest [screenshot-dir]
+// Run with QT_QPA_PLATFORM=offscreen ./chroma_selftest [screenshot-dir]
 #include "mainwindow.h"
 #include "document.h"
 #include "canvas.h"
@@ -93,7 +93,7 @@ static void shot(const char *name)
     g_win->grab().save(g_shotDir + "/" + name + ".png");
 }
 
-#ifdef PIXELFORGE_HAVE_MODELVIEW
+#ifdef CHROMA_HAVE_MODELVIEW
 #include "meshrender.h"
 #include "convert.h"
 #include <QFile>
@@ -110,7 +110,7 @@ static void modelViewTests(MainWindow &w)
 {
     using namespace ModelView;
     std::printf("[3d model preview]\n");
-    QDir dir(QDir::temp().filePath("pixelforge-modelview-test"));
+    QDir dir(QDir::temp().filePath("chroma-modelview-test"));
     dir.mkpath(".");
     // two unit quads side by side facing +z, one material each
     writeText(dir.filePath("quads.mtl"), "newmtl Left\nKd 1 1 1\nnewmtl Right\nKd 1 1 1\n");
@@ -240,7 +240,7 @@ static void modelViewTests(MainWindow &w)
     writeText(tool, ("#!/bin/sh\n[ -f \"" + dir.filePath("tool-broken") + "\" ] && { echo 'cannot read this'; exit 1; }\n"
                      "cp \"" + dir.filePath("tri.glb") + "\" \"$3\"\n").toUtf8());
     QFile::setPermissions(tool, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-    qputenv("PIXELFORGE_ASSIMP", tool.toUtf8());
+    qputenv("CHROMA_ASSIMP", tool.toUtf8());
     QFile::remove(dir.filePath("tool-broken"));
     writeText(dir.filePath("thing.lwo"), "not really a LightWave file");
     QFile::remove(conversionCacheFile(dir.filePath("thing.lwo")));
@@ -409,16 +409,16 @@ static void modelViewTests(MainWindow &w)
 #endif
 
 // Plugins kept outside this repository can add tests: their CMakeLists.txt defines
-// PIXELFORGE_LOCAL_TESTS as a file that implements localPluginTests().
-#ifdef PIXELFORGE_LOCAL_TESTS
-#include PIXELFORGE_LOCAL_TESTS
+// CHROMA_LOCAL_TESTS as a file that implements localPluginTests().
+#ifdef CHROMA_LOCAL_TESTS
+#include CHROMA_LOCAL_TESTS
 #endif
 
 int main(int argc, char **argv)
 {
     // keep the user's real settings untouched
-    qputenv("XDG_CONFIG_HOME", QDir::temp().filePath("pixelforge-selftest-config").toUtf8());
-    qputenv("XDG_CACHE_HOME", QDir::temp().filePath("pixelforge-selftest-cache").toUtf8());
+    qputenv("XDG_CONFIG_HOME", QDir::temp().filePath("chroma-selftest-config").toUtf8());
+    qputenv("XDG_CACHE_HOME", QDir::temp().filePath("chroma-selftest-cache").toUtf8());
     QApplication app(argc, argv);
     if (argc > 1)
         g_shotDir = argv[1];
@@ -799,7 +799,7 @@ int main(int argc, char **argv)
     d->layer(1).blend = BlendMode::Screen;
     d->layer(1).opacity = 100;
     d->layer(1).image.fill(QColor(10, 20, 30, 200));
-    QString path = QDir::temp().filePath("pixelforge_selftest.ora");
+    QString path = QDir::temp().filePath("chroma_selftest.ora");
     CHECK(Ora::save(path, d->layers(), d->size(), d->dpi, d->flattened()), "save .ora");
     QVector<Layer> layers;
     QSize size;
@@ -1023,7 +1023,7 @@ int main(int argc, char **argv)
         ap->setMode(AnimationPanel::VerticalStrip);
     }
 
-#ifdef PIXELFORGE_HAVE_EXAMPLES
+#ifdef CHROMA_HAVE_EXAMPLES
     std::printf("[example plugins]\n");
     {
         CHECK(w.findChild<QAction *>("example_hello") != nullptr, "hello plugin added its Help menu action");
@@ -1048,11 +1048,11 @@ int main(int argc, char **argv)
     }
 #endif
 
-#ifdef PIXELFORGE_HAVE_MODELVIEW
+#ifdef CHROMA_HAVE_MODELVIEW
     modelViewTests(w);
 #endif
 
-#ifdef PIXELFORGE_LOCAL_TESTS
+#ifdef CHROMA_LOCAL_TESTS
     localPluginTests(w);
 #endif
 
@@ -1097,7 +1097,7 @@ int main(int argc, char **argv)
         md->layer(1).visible = true;
         md->notifyStructureChanged();
 
-        QString mpath = QDir::temp().filePath("pixelforge_selftest_mask.ora");
+        QString mpath = QDir::temp().filePath("chroma_selftest_mask.ora");
         CHECK(Ora::save(mpath, md->layers(), md->size(), md->dpi, md->flattened()), "save masked .ora");
         QVector<Layer> ml;
         QSize ms;

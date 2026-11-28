@@ -35,10 +35,10 @@ if ext != ".blend":
         fn(filepath=src)
         break
     else:
-        sys.stderr.write("PIXELFORGE: this Blender has no importer for %s\n" % ext)
+        sys.stderr.write("CHROMA: this Blender has no importer for %s\n" % ext)
         sys.exit(2)
 if not any(o.type == "MESH" for o in bpy.context.scene.objects):
-    sys.stderr.write("PIXELFORGE: no meshes in the scene\n")
+    sys.stderr.write("CHROMA: no meshes in the scene\n")
     sys.exit(3)
 bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", export_apply=True, export_yup=True)
 )PY";
@@ -58,16 +58,16 @@ QVector<ConverterTool> converterTools()
         return QString();
     };
     // assimp reads the most formats and is fast; FBX2glTF is FBX only; Blender is slow to start but thorough
-    const QString assimp = find("PIXELFORGE_ASSIMP", {"assimp"});
+    const QString assimp = find("CHROMA_ASSIMP", {"assimp"});
     if (!assimp.isEmpty())
         tools.append({"assimp", assimp,
                       {"fbx", "dae", "3ds", "ase", "x", "ms3d", "lwo", "lws", "md2", "md3", "md5mesh", "mdl", "off", "smd", "ac",
                        "ifc", "irr", "irrmesh", "ogex", "3mf", "b3d", "cob", "q3o", "q3s", "x3d", "dxf", "nff", "raw", "xgl",
                        "zgl", "amf", "3d", "hmp", "ter", "csm", "blend", "usd", "usda", "usdc", "usdz"}});
-    const QString fbx2gltf = find("PIXELFORGE_FBX2GLTF", {"FBX2glTF", "fbx2gltf"});
+    const QString fbx2gltf = find("CHROMA_FBX2GLTF", {"FBX2glTF", "fbx2gltf"});
     if (!fbx2gltf.isEmpty())
         tools.append({"FBX2glTF", fbx2gltf, {"fbx"}});
-    const QString blender = find("PIXELFORGE_BLENDER", {"blender"});
+    const QString blender = find("CHROMA_BLENDER", {"blender"});
     if (!blender.isEmpty())
         tools.append({"Blender", blender, {"blend", "fbx", "dae", "abc", "usd", "usda", "usdc", "usdz", "3ds", "x3d", "wrl", "dxf"}});
     return tools;
@@ -88,7 +88,7 @@ QString conversionCacheFile(const QString &source)
     const QFileInfo fi(source);
     const QByteArray id = (fi.absoluteFilePath() + '|' + QString::number(fi.lastModified().toMSecsSinceEpoch()) + '|' +
                            QString::number(fi.size())).toUtf8();
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/pixelforge/modelview";
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/chroma/modelview";
     return dir + "/" + fi.completeBaseName() + "-" + QCryptographicHash::hash(id, QCryptographicHash::Sha1).toHex().left(16) + ".glb";
 }
 
@@ -193,7 +193,7 @@ void Conversion::tryNext()
             QStringList lines = QString::fromLocal8Bit(p->readAll()).split('\n', Qt::SkipEmptyParts);
             QStringList tail = lines.mid(std::max(0, int(lines.size()) - 3));
             for (const QString &l : lines)
-                if (l.startsWith("PIXELFORGE: "))
+                if (l.startsWith("CHROMA: "))
                     tail = {l.mid(12)};
             m_errors << tr("%1 failed: %2").arg(currentTool(), tail.join(' ').trimmed().left(300));
         }

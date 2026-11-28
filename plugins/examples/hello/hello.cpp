@@ -3,7 +3,7 @@
 #include <QAction>
 #include <QMessageBox>
 
-void HelloPlugin::initialize(PixelForge::Host *host)
+void HelloPlugin::initialize(Chroma::Host *host)
 {
     // the action is parented to the main window, so it lives as long as the editor
     auto *action = new QAction(tr("Say &Hello..."), host->mainWindow());
@@ -22,7 +22,7 @@ void HelloPlugin::initialize(PixelForge::Host *host)
                        .arg(host->activeLayer() + 1);
         }
         QMessageBox::information(host->mainWindow(), tr("Hello from a plugin"),
-                                 tr("PixelForge %1<br><br>%2").arg(host->applicationVersion(), text));
+                                 tr("Chroma %1<br><br>%2").arg(host->applicationVersion(), text));
     });
     host->addMenuAction("Help", action);
 }

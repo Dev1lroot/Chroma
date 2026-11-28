@@ -116,11 +116,11 @@ public:
     FloatingPanel *addFloatingPanel(const QString &id, const QString &title, QWidget *content, const QKeySequence &ks,
                                     const QIcon &icon, bool defaultVisible, const QSize &size);
     void addPluginAction(const QString &menu, QAction *action);
-    // plugin drawing over the image, see PixelForge::Host::addCanvasOverlay
+    // plugin drawing over the image, see Chroma::Host::addCanvasOverlay
     void addCanvasOverlay(QObject *context, std::function<void(QPainter &, const QTransform &)> paint);
     void paintCanvasOverlays(QPainter &p, const QTransform &imageToView);
     void updateCanvases();
-    // region labels for the UV Map flood mode, see PixelForge::Host::setFloodRegions
+    // region labels for the UV Map flood mode, see Chroma::Host::setFloodRegions
     void setFloodRegions(QObject *context, std::function<QImage(const QSize &)> regions);
     QImage floodRegions(const QSize &size) const;
     class AnimationPanel *animationPanel() const { return m_animPanel; }

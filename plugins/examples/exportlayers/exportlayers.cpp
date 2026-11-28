@@ -16,11 +16,11 @@ QString safeFileName(const QString &name)
     return s.isEmpty() ? QStringLiteral("layer") : s;
 }
 
-QStringList exportLayers(const QVector<PixelForge::LayerInfo> &layers, const QString &dir, bool visibleOnly)
+QStringList exportLayers(const QVector<Chroma::LayerInfo> &layers, const QString &dir, bool visibleOnly)
 {
     QStringList written;
     for (int i = 0; i < layers.size(); ++i) {
-        const PixelForge::LayerInfo &l = layers[i];
+        const Chroma::LayerInfo &l = layers[i];
         if (visibleOnly && !l.visible)
             continue;
         const QString path = QDir(dir).filePath(QString("%1-%2.png").arg(i + 1, 2, 10, QChar('0')).arg(safeFileName(l.name)));
@@ -45,7 +45,7 @@ QStringList exportLayers(const QVector<PixelForge::LayerInfo> &layers, const QSt
 
 } // namespace ExportLayers
 
-void ExportLayersPlugin::initialize(PixelForge::Host *host)
+void ExportLayersPlugin::initialize(Chroma::Host *host)
 {
     auto *action = new QAction(tr("Export &Layers as PNG..."), host->mainWindow());
     action->setObjectName("example_exportlayers");

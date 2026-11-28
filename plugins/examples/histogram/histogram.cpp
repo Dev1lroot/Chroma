@@ -90,7 +90,7 @@ void HistogramView::paintEvent(QPaintEvent *)
 
 // ---------------------------------------------------------------- Panel
 
-Panel::Panel(PixelForge::Host *host, QWidget *parent) : QWidget(parent), m_host(host)
+Panel::Panel(Chroma::Host *host, QWidget *parent) : QWidget(parent), m_host(host)
 {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(6, 6, 6, 6);
@@ -122,7 +122,7 @@ void Panel::reload()
         if (m_source->currentIndex() == 0) {
             image = m_host->flattenedImage();
         } else {
-            const QVector<PixelForge::LayerInfo> layers = m_host->layers();
+            const QVector<Chroma::LayerInfo> layers = m_host->layers();
             const int active = m_host->activeLayer();
             if (active >= 0 && active < layers.size())
                 image = layers[active].image;
@@ -140,7 +140,7 @@ void Panel::showEvent(QShowEvent *)
 
 } // namespace Histogram
 
-void HistogramPlugin::initialize(PixelForge::Host *host)
+void HistogramPlugin::initialize(Chroma::Host *host)
 {
     auto *panel = new Histogram::Panel(host);
     host->addPanel("histogram", tr("&Histogram"), panel, QKeySequence(Qt::Key_F11), QIcon());

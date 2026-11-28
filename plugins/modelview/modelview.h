@@ -70,7 +70,7 @@ class Panel : public QWidget
 {
     Q_OBJECT
 public:
-    explicit Panel(PixelForge::Host *host, QWidget *parent = nullptr);
+    explicit Panel(Chroma::Host *host, QWidget *parent = nullptr);
     void reload();                                   // the document changed
     Q_INVOKABLE bool openModel(const QString &path, bool interactive);
     const Model &model() const { return m_model; }
@@ -100,7 +100,7 @@ private:
     void updateTextures();
     void updateInfo();
 
-    PixelForge::Host *m_host;
+    Chroma::Host *m_host;
     View *m_view;
     QSplitter *m_splitter;
     QCheckBox *m_showUVs;
@@ -119,7 +119,7 @@ private:
     Model m_model;
     QVector<Slot> m_slots;
     QStringList m_layerNames;
-    QVector<PixelForge::LayerInfo> m_layers;
+    QVector<Chroma::LayerInfo> m_layers;
     QHash<qint64, QImage> m_converted, m_convertedNext;   // ARGB32 copies by source cacheKey
     QFileSystemWatcher m_watcher;
     QTimer m_reloadModel;
@@ -132,11 +132,11 @@ private:
 
 } // namespace ModelView
 
-class ModelViewPlugin : public QObject, public PixelForge::Plugin
+class ModelViewPlugin : public QObject, public Chroma::Plugin
 {
     Q_OBJECT
-    Q_PLUGIN_METADATA(IID PixelForgePlugin_iid FILE "modelview.json")
-    Q_INTERFACES(PixelForge::Plugin)
+    Q_PLUGIN_METADATA(IID ChromaPlugin_iid FILE "modelview.json")
+    Q_INTERFACES(Chroma::Plugin)
 public:
     QString name() const override { return "3D Model Preview"; }
     QString version() const override { return "1.0"; }
@@ -146,5 +146,5 @@ public:
                "Each material can take the whole image or any layer as its colour or normal map. Other formats "
                "(DAE, 3DS, BLEND, USD, ...) are converted with an installed Blender or assimp.";
     }
-    void initialize(PixelForge::Host *host) override;
+    void initialize(Chroma::Host *host) override;
 };

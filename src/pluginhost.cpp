@@ -19,11 +19,11 @@ PluginHost::PluginHost(MainWindow *main) : QObject(main), m_main(main)
 QStringList PluginHost::searchPaths()
 {
     QStringList dirs;
-    for (const QString &p : qEnvironmentVariable("PIXELFORGE_PLUGIN_PATH").split(':', Qt::SkipEmptyParts))
+    for (const QString &p : qEnvironmentVariable("CHROMA_PLUGIN_PATH").split(':', Qt::SkipEmptyParts))
         dirs << p;
     const QString app = QCoreApplication::applicationDirPath();
-    dirs << app + "/plugins" << app + "/../lib/pixelforge/plugins";
-    dirs << QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/pixelforge/plugins";
+    dirs << app + "/plugins" << app + "/../lib/chroma/plugins";
+    dirs << QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/chroma/plugins";
     return dirs;
 }
 
@@ -43,9 +43,9 @@ void PluginHost::loadAll()
             info.file = path;
             QPluginLoader loader(path);
             QObject *obj = loader.instance();
-            auto *plugin = qobject_cast<PixelForge::Plugin *>(obj);
+            auto *plugin = qobject_cast<Chroma::Plugin *>(obj);
             if (!plugin) {
-                info.error = obj ? tr("Not a PixelForge plugin") : loader.errorString();
+                info.error = obj ? tr("Not a Chroma plugin") : loader.errorString();
                 m_plugins.append(info);
                 continue;
             }
@@ -77,13 +77,13 @@ QString PluginHost::documentName() const { return m_doc ? m_doc->displayName() :
 QSize PluginHost::documentSize() const { return m_doc ? m_doc->size() : QSize(); }
 int PluginHost::activeLayer() const { return m_doc ? m_doc->activeIndex() : -1; }
 
-QVector<PixelForge::LayerInfo> PluginHost::layers() const
+QVector<Chroma::LayerInfo> PluginHost::layers() const
 {
-    QVector<PixelForge::LayerInfo> out;
+    QVector<Chroma::LayerInfo> out;
     if (!m_doc)
         return out;
     for (const Layer &l : m_doc->layers()) {
-        PixelForge::LayerInfo i;
+        Chroma::LayerInfo i;
         i.name = l.name;
         i.image = l.image;               // implicitly shared, no copy
         i.visible = l.visible;

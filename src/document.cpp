@@ -38,15 +38,18 @@ QString blendModeSvgOp(BlendMode m)
     case BlendMode::Darken: return "svg:darken";
     case BlendMode::Screen: return "svg:screen";
     case BlendMode::Xor: return "svg:xor";
-    case BlendMode::Reflect: return "pixelforge:reflect";
-    case BlendMode::Glow: return "pixelforge:glow";
-    case BlendMode::Negation: return "pixelforge:negation";
+    case BlendMode::Reflect: return "chroma:reflect";
+    case BlendMode::Glow: return "chroma:glow";
+    case BlendMode::Negation: return "chroma:negation";
     default: return "svg:src-over";
     }
 }
 
-BlendMode blendModeFromSvgOp(const QString &op)
+BlendMode blendModeFromSvgOp(const QString &opIn)
 {
+    QString op = opIn;
+    if (op.startsWith("pixelforge:"))           // files saved before the rename to Chroma
+        op = "chroma:" + op.mid(11);
     for (int i = 0; i < int(BlendMode::Count); ++i)
         if (blendModeSvgOp(BlendMode(i)) == op)
             return BlendMode(i);

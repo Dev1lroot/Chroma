@@ -1,5 +1,5 @@
 #pragma once
-// PixelForge plugin API. Plugins are Qt plugins (shared libraries) implementing PixelForge::Plugin.
+// Chroma plugin API. Plugins are Qt plugins (shared libraries) implementing Chroma::Plugin.
 // They only need this header and Qt; they never link against the editor itself.
 
 #include <QtPlugin>
@@ -16,7 +16,7 @@ class QObject;
 class QPainter;
 class QWidget;
 
-namespace PixelForge {
+namespace Chroma {
 
 struct LayerInfo {
     QString name;
@@ -74,7 +74,7 @@ public:
     virtual void initialize(Host *host) = 0;
 };
 
-} // namespace PixelForge
+} // namespace Chroma
 
-#define PixelForgePlugin_iid "org.pixelforge.Plugin/1"
-Q_DECLARE_INTERFACE(PixelForge::Plugin, PixelForgePlugin_iid)
+#define ChromaPlugin_iid "software.dev1lroot.Chroma.Plugin/1"
+Q_DECLARE_INTERFACE(Chroma::Plugin, ChromaPlugin_iid)

@@ -26,7 +26,7 @@
 
 namespace ModelView {
 
-static QSettings settings() { return QSettings("PixelForge", "PixelForge"); }
+static QSettings settings() { return QSettings("Dev1lroot Software", "Chroma"); }
 
 // formats with a built-in loader, then ones an installed converter can turn into glTF
 static const QStringList &openableSuffixes()
@@ -238,7 +238,7 @@ void View::dropEvent(QDropEvent *e)
 static const char *kNone = "none", *kColor = "color", *kImage = "image", *kModel = "model";
 static QString layerKey(const QString &name) { return "layer:" + name; }
 
-Panel::Panel(PixelForge::Host *host, QWidget *parent) : QWidget(parent), m_host(host)
+Panel::Panel(Chroma::Host *host, QWidget *parent) : QWidget(parent), m_host(host)
 {
     auto *v = new QVBoxLayout(this);
     v->setContentsMargins(4, 4, 4, 4);
@@ -446,9 +446,9 @@ void Panel::setModel(Model m, const QString &path)
     for (int i = 0; i < m_slots.size() && i < m_model.materials.size(); ++i)
         previous.insert(m_model.materials[i].name, {m_slots[i].base, m_slots[i].normal});
     m_model = m;
-    m_layers = m_host->hasDocument() ? m_host->layers() : QVector<PixelForge::LayerInfo>();
+    m_layers = m_host->hasDocument() ? m_host->layers() : QVector<Chroma::LayerInfo>();
     m_layerNames.clear();
-    for (const PixelForge::LayerInfo &l : m_layers)
+    for (const Chroma::LayerInfo &l : m_layers)
         if (!m_layerNames.contains(l.name))
             m_layerNames << l.name;
     const int active = m_host->activeLayer();
@@ -524,7 +524,7 @@ QImage Panel::floodRegions(const QSize &size)
 {
     if (m_model.isEmpty() || !m_model.hasUV || size.isEmpty() || !m_host->hasDocument())
         return QImage();
-    const QVector<PixelForge::LayerInfo> layers = m_host->layers();
+    const QVector<Chroma::LayerInfo> layers = m_host->layers();
     const int active = m_host->activeLayer();
     const QString activeName = active >= 0 && active < layers.size() ? layers[active].name : QString();
     QString key = QStringLiteral("%1x%2/%3/%4/").arg(size.width()).arg(size.height()).arg(m_modelGeneration).arg(m_model.uvSet);
@@ -746,7 +746,7 @@ QImage Panel::sourceImage(const QString &key, int material, bool normal)
     } else if (key.startsWith("layer:")) {
         // named layers are used even when hidden, so a map can be hidden while painting the others
         const QString name = key.mid(6);
-        for (const PixelForge::LayerInfo &l : m_layers)
+        for (const Chroma::LayerInfo &l : m_layers)
             if (l.name == name) {
                 src = l.image;
                 break;
@@ -804,9 +804,9 @@ void Panel::reload()
     // the host calls us for every edit, so skip the work while the window is closed
     if (!isVisible())
         return;
-    m_layers = m_host->hasDocument() ? m_host->layers() : QVector<PixelForge::LayerInfo>();
+    m_layers = m_host->hasDocument() ? m_host->layers() : QVector<Chroma::LayerInfo>();
     QStringList names;
-    for (const PixelForge::LayerInfo &l : m_layers)
+    for (const Chroma::LayerInfo &l : m_layers)
         if (!names.contains(l.name))
             names << l.name;
     const bool layersRenamed = names != m_layerNames;
@@ -876,7 +876,7 @@ static QIcon modelIcon()
     return QIcon(pm);
 }
 
-void ModelViewPlugin::initialize(PixelForge::Host *host)
+void ModelViewPlugin::initialize(Chroma::Host *host)
 {
     auto *panel = new ModelView::Panel(host);
     panel->setObjectName("modelview_panel");

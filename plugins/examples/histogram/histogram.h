@@ -40,14 +40,14 @@ class Panel : public QWidget
 {
     Q_OBJECT
 public:
-    explicit Panel(PixelForge::Host *host, QWidget *parent = nullptr);
+    explicit Panel(Chroma::Host *host, QWidget *parent = nullptr);
     void reload();
 
 protected:
     void showEvent(QShowEvent *) override;
 
 private:
-    PixelForge::Host *m_host;
+    Chroma::Host *m_host;
     HistogramView *m_view;
     QComboBox *m_source;
     QLabel *m_info;
@@ -55,14 +55,14 @@ private:
 
 } // namespace Histogram
 
-class HistogramPlugin : public QObject, public PixelForge::Plugin
+class HistogramPlugin : public QObject, public Chroma::Plugin
 {
     Q_OBJECT
-    Q_PLUGIN_METADATA(IID PixelForgePlugin_iid FILE "histogram.json")
-    Q_INTERFACES(PixelForge::Plugin)
+    Q_PLUGIN_METADATA(IID ChromaPlugin_iid FILE "histogram.json")
+    Q_INTERFACES(Chroma::Plugin)
 public:
     QString name() const override { return "Histogram"; }
     QString version() const override { return "1.0"; }
     QString description() const override { return "Example plugin: floating window with a live RGB histogram."; }
-    void initialize(PixelForge::Host *host) override;
+    void initialize(Chroma::Host *host) override;
 };

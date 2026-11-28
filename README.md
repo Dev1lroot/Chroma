@@ -1,11 +1,13 @@
-# PixelForge
+# Dev1lroot Software: Chroma
+
+**Chroma** is part of the Dev1lroot Software ecosystem. It was formerly known as PixelForge.
 
 A native Linux image editor (C++17 / Qt 6) that reproduces the classic
 Paint.NET 3.x workflow: floating translucent tool windows, the two-row toolbar with
 a context-sensitive tool options bar, image thumbnails in the top-right corner,
 layers with blend modes, unlimited history, adjustments and effects with live preview.
 
-![PixelForge editing a layered image, with the Histogram example plugin docked on the right](docs/screenshot.png)
+![Chroma editing a layered image, with the Histogram example plugin docked on the right](docs/screenshot.png)
 
 Only the UI and behaviour are modelled. No proprietary file formats, code or artwork
 are used: all icons are drawn procedurally at runtime, and layered documents are
@@ -18,10 +20,10 @@ Requirements: Qt 6 (Widgets, PrintSupport), zlib, CMake ≥ 3.20, a C++17 compil
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-./build/pixelforge [images...]
+./build/chroma [images...]
 ```
 
-Install (binary, plugins, desktop entry, icon) so PixelForge shows up in the app menu and in
+Install (binary, plugins, desktop entry, icon) so Chroma shows up in the app menu and in
 "Open With" for image files:
 
 ```sh
@@ -30,14 +32,14 @@ cmake --build build -j && cmake --install build
 # or system-wide: configure without the prefix (defaults to /usr/local), then sudo cmake --install build
 ```
 
-Make it the default for a file type: `xdg-mime default pixelforge.desktop image/png`.
+Make it the default for a file type: `xdg-mime default chroma.desktop image/png`.
 Uninstall: `xargs rm < build/install_manifest.txt`.
 
 Headless end-to-end test (drives the real tools with synthetic input, optional
 screenshots):
 
 ```sh
-QT_QPA_PLATFORM=offscreen ./build/pixelforge_selftest [screenshot-dir]
+QT_QPA_PLATFORM=offscreen ./build/chroma_selftest [screenshot-dir]
 ```
 
 ## What's in it
@@ -69,7 +71,8 @@ Paintbrush, Eraser and Clone Stamp have a **Hardness** slider next to the brush 
 (overlaps within one stroke never build up).
 
 Selection modifiers: Ctrl = add, right button = subtract, Ctrl+right = xor,
-Alt = intersect, Shift = square/circle. Move Selected Pixels: drag to move, handles to
+Alt = intersect, Shift = square/circle. Shift-click with the Magic Wand selects that
+exact color everywhere on the layer. Move Selected Pixels: drag to move, handles to
 scale (Shift keeps aspect), right-drag to rotate (Shift snaps to 15°), arrow keys nudge,
 switching tools records *Finish Pixels*. Left button paints with the primary color,
 right button with the secondary. Antialiasing and Normal/Overwrite blending toggles
@@ -78,6 +81,9 @@ apply to every painting tool, and painting is clipped to the selection.
 **Layers** — add, delete, duplicate, merge down, move up/down, import from file,
 flip, rotate/zoom, properties (name, visibility, 14 blend modes, opacity) with live
 preview; click the checkbox to hide/show, double-click for properties.
+*Layers → Use as Alpha Mask for Layer Above* turns a layer into a mask: it is not drawn,
+and its transparency (times its opacity) masks the next layer up. Hide the mask to turn
+it off; merging the masked layer down onto its mask applies the mask permanently.
 
 **Image** — crop to selection, resize (best quality / bilinear / nearest), canvas
 size with 9-way anchor, flip, rotate 90°/180°, flatten.
@@ -97,7 +103,8 @@ Sharpen, Soften Portrait, Vignette), Render (Clouds, Julia, Mandelbrot), Stylize
 
 **Files** — open anything Qt can read (PNG, JPEG, BMP, GIF, TIFF, WebP, ICO, …) and
 .ora; save .ora (layers, blend modes, opacity) or flattened PNG/JPEG/BMP/TIFF/WebP
-with a quality dialog; drag & drop; print.
+with a quality dialog; *File → Export Selection As...* (Ctrl+Alt+S) saves just the
+selected pixels, of the current layer or of all layers merged; drag & drop; print.
 
 ## Texture-artist features
 
@@ -146,21 +153,21 @@ tried in that order until one succeeds; FBX files the built-in reader can't hand
 to them too). Blender adds `.blend`, USD (`.usd/.usda/.usdc/.usdz`), Alembic (`.abc`),
 `.3ds`, X3D/VRML and DXF where its importers are available; assimp adds DAE, 3DS, X, LWO,
 MS3D, MD2/MD3/MD5, OFF, 3MF, IFC and many more. Conversions are cached in
-`~/.cache/pixelforge/modelview` by file path and modification time (newest 32 kept), so
-reopening is instant. `PIXELFORGE_BLENDER`, `PIXELFORGE_ASSIMP` and `PIXELFORGE_FBX2GLTF`
+`~/.cache/chroma/modelview` by file path and modification time (newest 32 kept), so
+reopening is instant. `CHROMA_BLENDER`, `CHROMA_ASSIMP` and `CHROMA_FBX2GLTF`
 point at tools outside `$PATH`. Software-rendered, so it needs
-no GPU drivers; `-DPIXELFORGE_MODELVIEW=OFF` skips it.
+no GPU drivers; `-DCHROMA_MODELVIEW=OFF` skips it.
 
 ## Plugins
 
-Plugins are Qt shared libraries implementing `PixelForge::Plugin` from
+Plugins are Qt shared libraries implementing `Chroma::Plugin` from
 [`src/pluginapi.h`](src/pluginapi.h); they need only that header and Qt. They are
-loaded from `$PIXELFORGE_PLUGIN_PATH`, `<bin>/plugins`, `<prefix>/lib/pixelforge/plugins`
-and `~/.local/share/pixelforge/plugins`. *Help → Plugins...* lists what was loaded.
+loaded from `$CHROMA_PLUGIN_PATH`, `<bin>/plugins`, `<prefix>/lib/chroma/plugins`
+and `~/.local/share/chroma/plugins`. *Help → Plugins...* lists what was loaded.
 
 ### Example plugins (`plugins/examples`)
 
-Built by default (`-DPIXELFORGE_EXAMPLE_PLUGINS=OFF` to skip) and meant as starting
+Built by default (`-DCHROMA_EXAMPLE_PLUGINS=OFF` to skip) and meant as starting
 points for your own:
 
 | Plugin | Shows how to |
@@ -175,16 +182,16 @@ points for your own:
 #include "pluginapi.h"
 #include <QAction>
 
-class MyPlugin : public QObject, public PixelForge::Plugin
+class MyPlugin : public QObject, public Chroma::Plugin
 {
     Q_OBJECT
-    Q_PLUGIN_METADATA(IID PixelForgePlugin_iid FILE "myplugin.json")
-    Q_INTERFACES(PixelForge::Plugin)
+    Q_PLUGIN_METADATA(IID ChromaPlugin_iid FILE "myplugin.json")
+    Q_INTERFACES(Chroma::Plugin)
 public:
     QString name() const override { return "My Plugin"; }
     QString version() const override { return "1.0"; }
     QString description() const override { return "Does something useful"; }
-    void initialize(PixelForge::Host *host) override
+    void initialize(Chroma::Host *host) override
     {
         auto *a = new QAction("Do &Something", host->mainWindow());
         connect(a, &QAction::triggered, [host] { /* host->flattenedImage(), host->layers() ... */ });
@@ -200,7 +207,7 @@ with `host->setFloodRegions(context, regions)`.
 
 `myplugin.json` holds `name`, `version` and `description`. Build it as a `MODULE`
 library against `Qt6::Widgets` with `src/` on the include path (see
-`pixelforge_plugin()` in `CMakeLists.txt`) and drop the `.so` into one of the plugin
+`chroma_plugin()` in `CMakeLists.txt`) and drop the `.so` into one of the plugin
 directories above.
 
 ## Source layout
@@ -224,9 +231,9 @@ directories above.
 
 ## License
 
-Copyright (C) 2026 Dev1lroot
+Copyright (C) 2026 Dev1lroot (Dev1lroot Software)
 
-PixelForge is free software: you can redistribute it and/or modify it under the terms
+Chroma is free software: you can redistribute it and/or modify it under the terms
 of the GNU General Public License as published by the Free Software Foundation, either
 version 3 of the License, or (at your option) any later version. It is distributed in
 the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied

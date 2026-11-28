@@ -5,17 +5,29 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QTimer>
+#include <QSettings>
 
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
-    QApplication::setApplicationName("PixelForge");
-    QApplication::setOrganizationName("PixelForge");
+    QApplication::setApplicationName("Chroma");
+    QApplication::setOrganizationName("Dev1lroot Software");
     QApplication::setApplicationVersion("1.1");
-    QApplication::setDesktopFileName("pixelforge");
+    QApplication::setDesktopFileName("chroma");
+
+    // carry settings over from the PixelForge days (recent files, window layout, tool options)
+    {
+        QSettings now("Dev1lroot Software", "Chroma");
+        QSettings old("PixelForge", "PixelForge");
+        if (now.allKeys().isEmpty() && !old.allKeys().isEmpty()) {
+            for (const QString &k : old.allKeys())
+                now.setValue(k, old.value(k));
+            now.sync();
+        }
+    }
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("PixelForge image editor");
+    parser.setApplicationDescription("Dev1lroot Software: Chroma image editor");
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addPositionalArgument("files", "Images to open", "[files...]");
@@ -32,8 +44,8 @@ int main(int argc, char *argv[])
             w.openFile(f);
     }
     w.show();
-    // developer hook: PIXELFORGE_SCREENSHOT=/path.png grabs the window once laid out, then exits
-    const QString shot = qEnvironmentVariable("PIXELFORGE_SCREENSHOT");
+    // developer hook: CHROMA_SCREENSHOT=/path.png grabs the window once laid out, then exits
+    const QString shot = qEnvironmentVariable("CHROMA_SCREENSHOT");
     if (!shot.isEmpty())
         QTimer::singleShot(1200, &w, [&w, shot] {
             w.grab().save(shot);

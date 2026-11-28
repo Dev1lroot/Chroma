@@ -14,7 +14,7 @@ struct LoadedPlugin {
     QString error;               // non-empty when loading failed
 };
 
-class PluginHost : public QObject, public PixelForge::Host
+class PluginHost : public QObject, public Chroma::Host
 {
     Q_OBJECT
 public:
@@ -25,12 +25,12 @@ public:
     static QStringList searchPaths();
     void setDocument(Document *doc);
 
-    // PixelForge::Host
+    // Chroma::Host
     QString applicationVersion() const override;
     bool hasDocument() const override;
     QString documentName() const override;
     QSize documentSize() const override;
-    QVector<PixelForge::LayerInfo> layers() const override;
+    QVector<Chroma::LayerInfo> layers() const override;
     int activeLayer() const override;
     QImage flattenedImage() const override;
     void onDocumentChanged(QObject *context, std::function<void()> callback) override;

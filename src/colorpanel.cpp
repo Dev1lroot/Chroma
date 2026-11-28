@@ -521,7 +521,7 @@ ColorsPanel::ColorsPanel(ColorState *cs, QWidget *parent) : QWidget(parent), m_c
         if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
             return;
         QTextStream ts(&f);
-        ts << "; PixelForge palette: one AARRGGBB colour per line\n";
+        ts << "; Chroma palette: one AARRGGBB colour per line\n";
         for (const QColor &c : m_cs->palette)
             ts << QString("%1").arg(c.rgba(), 8, 16, QChar('0')).toUpper() << "\n";
     });

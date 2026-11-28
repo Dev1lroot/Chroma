@@ -53,7 +53,8 @@
 #include <QUrl>
 #include <cmath>
 
-static const char *kAppName = "PixelForge";
+static const char *kOrgName = "Dev1lroot Software";
+static const char *kAppName = "Chroma";
 
 // ============================================================ small widgets
 
@@ -244,10 +245,10 @@ void ImageTabs::leaveEvent(QEvent *)
 
 MainWindow::MainWindow()
 {
-    setWindowIcon(QIcon::fromTheme("pixelforge", Icons::get("brush")));
+    setWindowIcon(QIcon::fromTheme("chroma", Icons::get("brush")));
     setAcceptDrops(true);
     m_tools = createTools(this);
-    QSettings s(kAppName, kAppName);
+    QSettings s(kOrgName, kAppName);
     m_lastDir = s.value("lastDir", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).toString();
     m_settings.units = Units(s.value("units", 0).toInt());
     m_recentFiles = s.value("recentFiles").toStringList();
@@ -423,7 +424,7 @@ void MainWindow::createActions()
     act("resetwindows", tr("&Reset Window Locations"), QString(), QKeySequence(), &MainWindow::resetPanels);
     QAction *transl = act("translucent", tr("&Translucent Windows"));
     transl->setCheckable(true);
-    transl->setChecked(QSettings(kAppName, kAppName).value("translucent", true).toBool());
+    transl->setChecked(QSettings(kOrgName, kAppName).value("translucent", true).toBool());
     act("nexttab", tr("&Next Image"), QString(), QKeySequence("Ctrl+Tab"));
     connect(m_actions["nexttab"], &QAction::triggered, this, [this] {
         if (m_docs.size() > 1) setCurrentDocument((m_current + 1) % m_docs.size());
@@ -435,7 +436,7 @@ void MainWindow::createActions()
 
     act("help", tr("&Help Topics"), "help", QKeySequence::HelpContents, &MainWindow::showHelp);
     act("plugins", tr("&Plugins..."), "plugin", QKeySequence(), &MainWindow::showPlugins);
-    act("about", tr("&About PixelForge"), "help", QKeySequence(), &MainWindow::showAbout);
+    act("about", tr("&About Chroma"), "help", QKeySequence(), &MainWindow::showAbout);
 
     // swap colours (X), like the classic editor
     act("swapcolors", tr("Swap Colors"), "swap", QKeySequence(Qt::Key_X));
@@ -1087,7 +1088,7 @@ void MainWindow::createPanels()
 void MainWindow::registerPanel(FloatingPanel *w, const QString &id, const QString &name, const QKeySequence &ks,
                                const QIcon &icon, bool defaultVisible)
 {
-    QSettings s(kAppName, kAppName);
+    QSettings s(kOrgName, kAppName);
     QAction *a = new QAction(icon, name, this);
     a->setShortcut(ks);
     a->setCheckable(true);
@@ -1657,7 +1658,7 @@ void MainWindow::addRecentFile(const QString &path)
     m_recentFiles.prepend(abs);
     while (m_recentFiles.size() > kMaxRecentFiles)
         m_recentFiles.removeLast();
-    QSettings(kAppName, kAppName).setValue("recentFiles", m_recentFiles);
+    QSettings(kOrgName, kAppName).setValue("recentFiles", m_recentFiles);
     updateRecentMenu();
 }
 
@@ -1665,7 +1666,7 @@ void MainWindow::removeRecentFile(const QString &path)
 {
     if (!m_recentFiles.removeAll(path))
         return;
-    QSettings(kAppName, kAppName).setValue("recentFiles", m_recentFiles);
+    QSettings(kOrgName, kAppName).setValue("recentFiles", m_recentFiles);
     updateRecentMenu();
 }
 
@@ -1696,7 +1697,7 @@ void MainWindow::updateRecentMenu()
         m_recentMenu->addSeparator();
     QAction *clear = m_recentMenu->addAction(tr("&Clear Recent"), this, [this] {
         m_recentFiles.clear();
-        QSettings(kAppName, kAppName).remove("recentFiles");
+        QSettings(kOrgName, kAppName).remove("recentFiles");
         updateRecentMenu();
     });
     clear->setEnabled(!m_recentFiles.isEmpty());
@@ -2004,7 +2005,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
             return;
         }
     }
-    QSettings s(kAppName, kAppName);
+    QSettings s(kOrgName, kAppName);
     if (width() >= 640 && height() >= 480)
         s.setValue("geometry", saveGeometry());
     s.setValue("lastDir", m_lastDir);
@@ -2756,12 +2757,15 @@ void MainWindow::showPlugins()
 
 void MainWindow::showAbout()
 {
-    QMessageBox::about(this, tr("About PixelForge"),
-                       tr("<h2>PixelForge 1.1</h2>"
+    QMessageBox::about(this, tr("About Chroma"),
+                       tr("<h2>Chroma 1.1</h2>"
+                          "<p><b>Dev1lroot Software: Chroma</b></p>"
                           "<p>A free image editor for Linux with a classic, familiar workflow: "
                           "floating tool windows, layers with blend modes, unlimited history, "
                           "adjustments and effects.</p>"
                           "<p>Layered documents are saved as OpenRaster (.ora), an open format "
                           "shared with GIMP, Krita and MyPaint.</p>"
+                          "<p>Chroma is free software, licensed under the GNU General Public License "
+                          "version 3 or later.</p>"
                           "<p>Built with Qt %1.</p>").arg(qVersion()));
 }
