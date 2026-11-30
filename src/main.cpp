@@ -1,19 +1,25 @@
 #include "mainwindow.h"
 #include "document.h"
 #include "icons.h"
+#include "log.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QTimer>
 #include <QSettings>
 #include <QIcon>
+#include <QDesktopServices>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QUrl>
 
 int main(int argc, char *argv[])
 {
-    QApplication app(argc, argv);
     QApplication::setApplicationName("Chroma");
     QApplication::setOrganizationName("Dev1lroot Software");
     QApplication::setApplicationVersion("1.1");
+    Log::start();   // (before the QApplication: what Qt says while starting is in the log too)
+    QApplication app(argc, argv);
     QApplication::setDesktopFileName("chroma");
     QApplication::setWindowIcon(QIcon(":/chroma.png"));        // embedded via data/chroma.qrc
 
@@ -53,5 +59,19 @@ int main(int argc, char *argv[])
             w.grab().save(shot);
             QApplication::quit();
         });
-    return app.exec();
+    // The run before crashed: say where its log is (not in the screenshot run)
+    if (shot.isEmpty() && !Log::crashedRun().isEmpty())
+        QTimer::singleShot(800, &w, [&w] {
+            QMessageBox box(QMessageBox::Warning, QStringLiteral("Chroma"),
+                            QObject::tr("Chroma closed unexpectedly last time. What it was doing, and where it crashed, is in its log:\n%1")
+                                .arg(Log::crashedRun()),
+                            QMessageBox::Ok, &w);
+            QPushButton *open = box.addButton(QObject::tr("Open Log Folder"), QMessageBox::ActionRole);
+            box.exec();
+            if (box.clickedButton() == open)
+                QDesktopServices::openUrl(QUrl::fromLocalFile(Log::folder()));
+        });
+    const int code = app.exec();
+    Log::finish();
+    return code;
 }

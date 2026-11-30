@@ -9,6 +9,7 @@
 #include "animpanel.h"
 #include "colorpanel.h"
 #include "dialogs.h"
+#include "theme.h"
 
 #include <QApplication>
 #include <QAction>
@@ -1150,6 +1151,55 @@ int main(int argc, char **argv)
                 timeIt(qPrintable(def.name), [&] { runEffect(big, def, p, backup); });
             }
         timeIt("undo", [&] { w.action("undo")->trigger(); });
+    }
+
+    std::printf("[theme]\n");
+    {
+        const ThemeSettings before = Theme::current();
+        const QImage plain = Icons::pixmap("brush", 16).toImage();
+        auto *dlg = new SettingsDialog(&w);
+        dlg->setDark(true);
+        dlg->setDuotone(true);
+        dlg->setPrimary(QColor(255, 0, 0));
+        dlg->setSecondary(QColor(0, 0, 255));
+        dlg->setIconSize(24);
+        pump();
+        CHECK(Theme::dark() && Theme::current().duotone, "settings dialog previews dark + duotone live");
+        CHECK(qApp->palette().color(QPalette::Window).lightness() < 80, "dark palette applied");
+        const QImage duo = Icons::pixmap("brush", 16).toImage().convertToFormat(QImage::Format_ARGB32);
+        bool twoTone = true, sawRed = false, sawBlue = false;
+        for (int y = 0; y < duo.height(); ++y)
+            for (int x = 0; x < duo.width(); ++x) {
+                const QRgb c = duo.pixel(x, y);
+                if (qAlpha(c) < 60)
+                    continue;
+                if (qGreen(c) > 8)
+                    twoTone = false;            // only mixes of red and blue may appear
+                sawRed |= qRed(c) > 200 && qBlue(c) < 40;
+                sawBlue |= qBlue(c) > 200 && qRed(c) < 40;
+            }
+        CHECK(twoTone && sawRed && sawBlue && duo != plain.convertToFormat(QImage::Format_ARGB32),
+              "duotone icons use only the two chosen colours");
+        QAction *save = w.action("save");
+        const QImage fromAction = save->icon().pixmap(16, 16).toImage().convertToFormat(QImage::Format_ARGB32);
+        bool actionGreenFree = true;
+        for (int y = 0; y < fromAction.height(); ++y)
+            for (int x = 0; x < fromAction.width(); ++x)
+                if (qAlpha(fromAction.pixel(x, y)) > 200 && qGreen(fromAction.pixel(x, y)) > 8)
+                    actionGreenFree = false;
+        CHECK(actionGreenFree, "existing action icons repaint in the new colours");
+        if (!g_shotDir.isEmpty()) {
+            w.grab().save(g_shotDir + "/theme_dark_duotone.png");
+            dlg->setPrimary(QColor(226, 230, 236));
+            dlg->setSecondary(QColor(79, 156, 255));
+            pump();
+            w.grab().save(g_shotDir + "/theme_dark_blue.png");
+            dlg->grab().save(g_shotDir + "/theme_settings.png");
+        }
+        dlg->reject();
+        delete dlg;
+        pump();
+        CHECK(Theme::current() == before, "cancel restores the previous theme");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

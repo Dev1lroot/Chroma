@@ -26,6 +26,15 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$CLEAN" = 1 ]; then rm -rf "$BUILD_DIR"; fi
+# a build folder configured for another source path (the project was moved or copied) makes
+# cmake refuse to run: start it over
+if [ -f "$BUILD_DIR/CMakeCache.txt" ]; then
+  cached="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$BUILD_DIR/CMakeCache.txt")"
+  if [ -n "$cached" ] && [ "$(realpath -m "$cached")" != "$(pwd -P)" ]; then
+    echo "build.sh: $BUILD_DIR was configured for $cached; rebuilding it here"
+    rm -rf "$BUILD_DIR"
+  fi
+fi
 cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE="$TYPE" -DCMAKE_INSTALL_PREFIX="$PREFIX"
 cmake --build "$BUILD_DIR" -j"$(nproc)"
 if [ "$TEST" = 1 ]; then

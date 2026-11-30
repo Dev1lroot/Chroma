@@ -25,6 +25,19 @@ target_compile_options(chromacore PRIVATE -Wall -Wno-unused-parameter)
 
 add_executable(chroma src/main.cpp data/chroma.qrc)          # app icon embedded for the window
 target_link_libraries(chroma PRIVATE chromacore)
+if(NOT WIN32)
+  set_target_properties(chroma PROPERTIES ENABLE_EXPORTS ON)   # a crash's backtrace (in the log) names Chroma's functions
+endif()
+
+# Installing over a Chroma that is running: the old files are removed first, never written over. A program keeps
+# running from what it loaded (the old file lives on until it closes), where overwriting a plugin it has loaded
+# crashes it; and a copy that failed halfway cannot be left looking "up to date".
+install(CODE [[
+  file(GLOB _old "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/chroma" "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/lib/chroma/plugins/*")
+  if(_old)
+    file(REMOVE ${_old})
+  endif()
+]])
 
 # ---- plugins (only need src/pluginapi.h and Qt)
 function(chroma_plugin name)

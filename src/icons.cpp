@@ -1,10 +1,12 @@
 #include "icons.h"
+#include "theme.h"
 
 #include <QPainter>
 #include <QPainterPath>
 #include <QLinearGradient>
 #include <QRadialGradient>
 #include <QHash>
+#include <QIconEngine>
 #include <QPixmap>
 #include <QFont>
 #include <cmath>
@@ -1103,39 +1105,21 @@ void drawIcon(QPainter &p, const QString &n)
 
 } // namespace
 
-namespace Icons {
-
-QPixmap pixmap(const QString &name, int size)
+// Draws the icon at `px` device pixels in its original colours.
+static QImage renderRaw(const QString &name, int px)
 {
-    static QHash<QString, QPixmap> cache;
-    QString key = name + QString::number(size);
-    auto it = cache.find(key);
-    if (it != cache.end())
-        return *it;
-    const int scale = 2;
-    QPixmap pm(size * scale, size * scale);
-    pm.fill(Qt::transparent);
-    {
-        QPainter p(&pm);
-        p.scale(size * scale / 16.0, size * scale / 16.0);
-        drawIcon(p, name);
-    }
-    pm.setDevicePixelRatio(scale);
-    cache.insert(key, pm);
-    return pm;
+    QImage img(px, px, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.scale(px / 16.0, px / 16.0);
+    drawIcon(p, name);
+    return img;
 }
 
-QIcon get(const QString &name)
+// Disabled state: desaturated & faded.
+static QImage disabledImage(QImage img)
 {
-    static QHash<QString, QIcon> cache;
-    auto it = cache.find(name);
-    if (it != cache.end())
-        return *it;
-    QIcon icon;
-    icon.addPixmap(pixmap(name, 16));
-    icon.addPixmap(pixmap(name, 24));
-    // disabled state: desaturated & faded
-    QImage img = pixmap(name, 16).toImage().convertToFormat(QImage::Format_ARGB32);
+    img = img.convertToFormat(QImage::Format_ARGB32);
     for (int y = 0; y < img.height(); ++y) {
         QRgb *l = reinterpret_cast<QRgb *>(img.scanLine(y));
         for (int x = 0; x < img.width(); ++x) {
@@ -1144,9 +1128,105 @@ QIcon get(const QString &name)
             l[x] = qRgba(g, g, g, qAlpha(l[x]) * 2 / 5);
         }
     }
-    QPixmap dis = QPixmap::fromImage(img);
-    dis.setDevicePixelRatio(2);
-    icon.addPixmap(dis, QIcon::Disabled);
+    return img;
+}
+
+// Unthemed pixmap (cursors keep their real colours so they stay visible over any image).
+static QPixmap rawPixmap(const QString &name, int size)
+{
+    static QHash<QString, QPixmap> cache;
+    const QString key = name + QString::number(size);
+    auto it = cache.find(key);
+    if (it != cache.end())
+        return *it;
+    QPixmap pm = QPixmap::fromImage(renderRaw(name, size * 2));
+    pm.setDevicePixelRatio(2);
+    cache.insert(key, pm);
+    return pm;
+}
+
+namespace {
+
+// Draws the named icon in the colours of the current theme each time it is asked
+// for, so a change in Window > Settings repaints every icon in place.
+class ThemedIconEngine : public QIconEngine
+{
+public:
+    explicit ThemedIconEngine(QString name) : m_name(std::move(name)) {}
+    QIconEngine *clone() const override { return new ThemedIconEngine(m_name); }
+    QString key() const override { return QStringLiteral("chroma-themed"); }
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        return scaledPixmap(size, mode, state, 1.0);
+    }
+    QPixmap scaledPixmap(const QSize &size, QIcon::Mode mode, QIcon::State, qreal scale) override
+    {
+        const int s = std::max(1, std::min(size.width(), size.height()));
+        // always at least 2x: the artwork is drawn on a 16-unit grid and looks soft at 1x
+        const qreal dpr = std::max<qreal>(scale, 2.0);
+        const QString k = QStringLiteral("%1|%2|%3").arg(s).arg(dpr).arg(int(mode == QIcon::Disabled));
+        if (m_rev != Theme::revision()) {
+            m_cache.clear();
+            m_rev = Theme::revision();
+        }
+        if (auto it = m_cache.find(k); it != m_cache.end())
+            return it.value();
+        QImage img = Theme::recolor(renderRaw(m_name, int(std::ceil(s * dpr))), Theme::current());
+        if (mode == QIcon::Disabled)
+            img = disabledImage(img);
+        QPixmap pm = QPixmap::fromImage(img);
+        pm.setDevicePixelRatio(dpr);
+        m_cache.insert(k, pm);
+        return pm;
+    }
+    void paint(QPainter *p, const QRect &rect, QIcon::Mode mode, QIcon::State state) override
+    {
+        const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1.0;
+        p->drawPixmap(rect, scaledPixmap(rect.size(), mode, state, dpr));
+    }
+    QSize actualSize(const QSize &size, QIcon::Mode, QIcon::State) override
+    {
+        const int s = std::min(size.width(), size.height());
+        return QSize(s, s);
+    }
+    QList<QSize> availableSizes(QIcon::Mode, QIcon::State) override { return {{16, 16}, {24, 24}, {32, 32}}; }
+
+private:
+    QString m_name;
+    QHash<QString, QPixmap> m_cache;
+    int m_rev = -1;
+};
+
+} // namespace
+
+namespace Icons {
+
+QPixmap pixmap(const QString &name, int size)
+{
+    static QHash<QString, QPixmap> cache;
+    static int cacheRev = -1;
+    if (cacheRev != Theme::revision()) {
+        cache.clear();
+        cacheRev = Theme::revision();
+    }
+    const QString key = name + QString::number(size);
+    auto it = cache.find(key);
+    if (it != cache.end())
+        return *it;
+    QPixmap pm = QPixmap::fromImage(Theme::recolor(renderRaw(name, size * 2), Theme::current()));
+    pm.setDevicePixelRatio(2);
+    cache.insert(key, pm);
+    return pm;
+}
+
+QIcon get(const QString &name)
+{
+    // the engine follows theme changes itself, so one QIcon per name is enough
+    static QHash<QString, QIcon> cache;
+    auto it = cache.find(name);
+    if (it != cache.end())
+        return *it;
+    QIcon icon(new ThemedIconEngine(name));
     cache.insert(name, icon);
     return icon;
 }
@@ -1172,9 +1252,9 @@ QCursor toolCursor(const QString &iconName, bool crosshair)
             p.drawLine(0, 5, 3, 5);
             p.drawLine(7, 5, 10, 5);
             p.drawPoint(5, 5);
-            p.drawPixmap(QRect(10, 10, 16, 16), pixmap(iconName, 16));
+            p.drawPixmap(QRect(10, 10, 16, 16), rawPixmap(iconName, 16));
         } else {
-            p.drawPixmap(QRect(0, 0, 16, 16), pixmap(iconName, 16));
+            p.drawPixmap(QRect(0, 0, 16, 16), rawPixmap(iconName, 16));
         }
     }
     pm.setDevicePixelRatio(s);

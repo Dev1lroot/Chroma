@@ -3,6 +3,7 @@
 #include "document.h"
 #include "tools.h"
 #include "icons.h"
+#include "theme.h"
 
 #include <QPainter>
 #include <QToolButton>
@@ -107,8 +108,8 @@ void FloatingPanel::paintEvent(QPaintEvent *)
     QRect r = rect();
     // dark outer frame
     QLinearGradient frame(0, 0, 0, height());
-    frame.setColorAt(0, QColor(0x58, 0x63, 0x74));
-    frame.setColorAt(1, QColor(0x3a, 0x43, 0x50));
+    frame.setColorAt(0, Theme::dark() ? QColor(0x3a, 0x3d, 0x42) : QColor(0x58, 0x63, 0x74));
+    frame.setColorAt(1, Theme::dark() ? QColor(0x26, 0x28, 0x2c) : QColor(0x3a, 0x43, 0x50));
     p.fillRect(r, frame);
     p.setPen(QColor(0x1e, 0x24, 0x2c));
     p.drawRect(r.adjusted(0, 0, -1, -1));
@@ -116,11 +117,12 @@ void FloatingPanel::paintEvent(QPaintEvent *)
     p.drawRect(r.adjusted(1, 1, -2, -2));
     // caption
     QRect cap(Border, Border, width() - 2 * Border, TitleHeight);
+    const bool dark = Theme::dark();
     QLinearGradient cg(0, cap.top(), 0, cap.bottom());
-    cg.setColorAt(0, QColor(0xfb, 0xfc, 0xfe));
-    cg.setColorAt(1, QColor(0xe2, 0xe7, 0xef));
+    cg.setColorAt(0, dark ? QColor(0x38, 0x3b, 0x40) : QColor(0xfb, 0xfc, 0xfe));
+    cg.setColorAt(1, dark ? QColor(0x30, 0x33, 0x37) : QColor(0xe2, 0xe7, 0xef));
     p.fillRect(cap, cg);
-    p.setPen(QColor(0x22, 0x22, 0x22));
+    p.setPen(dark ? QColor(0xde, 0xe1, 0xe5) : QColor(0x22, 0x22, 0x22));
     QFont f = font();
     f.setPixelSize(12);
     p.setFont(f);
@@ -129,7 +131,7 @@ void FloatingPanel::paintEvent(QPaintEvent *)
     // client background
     QRect client(Border, Border + TitleHeight, width() - 2 * Border, height() - 2 * Border - TitleHeight);
     p.fillRect(client, palette().window());
-    p.setPen(QColor(0x9a, 0xa4, 0xb4));
+    p.setPen(dark ? QColor(0x1e, 0x20, 0x23) : QColor(0x9a, 0xa4, 0xb4));
     p.drawLine(client.topLeft(), client.topRight());
     if (m_resizable) {
         p.setPen(QColor(150, 155, 165));
@@ -355,11 +357,12 @@ void LayerDelegate::paint(QPainter *p, const QStyleOptionViewItem &opt, const QM
     p->save();
     QRect r = opt.rect.adjusted(1, 1, -1, -1);
     bool sel = opt.state & QStyle::State_Selected;
+    const bool dark = Theme::dark();
     if (sel) {
         QLinearGradient g(0, r.top(), 0, r.bottom());
-        g.setColorAt(0, QColor(0xdc, 0xeb, 0xfc));
-        g.setColorAt(1, QColor(0xc1, 0xdb, 0xfc));
-        p->setPen(QColor(0x7d, 0xa2, 0xce));
+        g.setColorAt(0, dark ? QColor(0x2c, 0x45, 0x66) : QColor(0xdc, 0xeb, 0xfc));
+        g.setColorAt(1, dark ? QColor(0x25, 0x3a, 0x57) : QColor(0xc1, 0xdb, 0xfc));
+        p->setPen(dark ? QColor(0x4f, 0x8f, 0xe0) : QColor(0x7d, 0xa2, 0xce));
         p->setBrush(g);
         p->drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 2, 2);
     }
@@ -376,7 +379,7 @@ void LayerDelegate::paint(QPainter *p, const QStyleOptionViewItem &opt, const QM
     QFont f = opt.font;
     f.setItalic(sel);
     p->setFont(f);
-    p->setPen(QColor(0x10, 0x10, 0x10));
+    p->setPen(dark ? QColor(0xde, 0xe1, 0xe5) : QColor(0x10, 0x10, 0x10));
     QRect textRect(r.left() + kThumb * 4 / 3 + 12, r.top(), r.width() - kThumb * 4 / 3 - 40, r.height());
     p->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap, idx.data(Qt::DisplayRole).toString());
     // visibility checkbox
@@ -384,13 +387,13 @@ void LayerDelegate::paint(QPainter *p, const QStyleOptionViewItem &opt, const QM
     p->setRenderHint(QPainter::Antialiasing, false);
     p->setPen(QColor(0x70, 0x70, 0x70));
     QLinearGradient cg(0, cr.top(), 0, cr.bottom());
-    cg.setColorAt(0, QColor(0xf0, 0xf0, 0xf0));
-    cg.setColorAt(1, Qt::white);
+    cg.setColorAt(0, dark ? QColor(0x34, 0x37, 0x3c) : QColor(0xf0, 0xf0, 0xf0));
+    cg.setColorAt(1, dark ? QColor(0x2b, 0x2d, 0x31) : QColor(Qt::white));
     p->setBrush(cg);
     p->drawRect(cr.adjusted(0, 0, -1, -1));
     if (idx.data(Qt::CheckStateRole).toInt() == Qt::Checked) {
         p->setRenderHint(QPainter::Antialiasing, true);
-        p->setPen(QPen(QColor(0x20, 0x30, 0x60), 2));
+        p->setPen(QPen(dark ? QColor(0x8f, 0xb8, 0xff) : QColor(0x20, 0x30, 0x60), 2));
         p->drawPolyline(QPolygonF() << QPointF(cr.left() + 3, cr.top() + 7) << QPointF(cr.left() + 6, cr.top() + 10)
                                     << QPointF(cr.left() + 11, cr.top() + 3));
     }

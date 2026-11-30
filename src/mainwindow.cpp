@@ -9,6 +9,8 @@
 #include "ora.h"
 #include "animpanel.h"
 #include "pluginhost.h"
+#include "theme.h"
+#include "log.h"
 
 #include <QApplication>
 #include <QStackedWidget>
@@ -35,6 +37,8 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QSettings>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QFileInfo>
 #include <QDir>
 #include <QStandardPaths>
@@ -61,7 +65,7 @@ static const char *kAppName = "Chroma";
 void Workspace::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor(0xC7, 0xCE, 0xD9));
+    p.fillRect(rect(), Theme::dark() ? QColor(0x23, 0x25, 0x28) : QColor(0xC7, 0xCE, 0xD9));
 }
 
 ToleranceSlider::ToleranceSlider(QWidget *parent) : QWidget(parent)
@@ -84,15 +88,16 @@ void ToleranceSlider::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     QRect r = rect().adjusted(0, 1, -1, -2);
-    p.fillRect(r, Qt::white);
+    const bool dark = Theme::dark();
+    p.fillRect(r, dark ? QColor(0x1e, 0x20, 0x23) : QColor(Qt::white));
     int w = int(r.width() * m_value / 100.0);
     QLinearGradient g(0, r.top(), 0, r.bottom());
     g.setColorAt(0, QColor(0x7e, 0xb4, 0xea));
     g.setColorAt(1, QColor(0x3f, 0x82, 0xd2));
     p.fillRect(QRect(r.left(), r.top(), w, r.height()), g);
-    p.setPen(QColor(0x7f, 0x9d, 0xb9));
+    p.setPen(dark ? QColor(0x50, 0x54, 0x5a) : QColor(0x7f, 0x9d, 0xb9));
     p.drawRect(r);
-    p.setPen(Qt::black);
+    p.setPen(palette().color(QPalette::WindowText));
     QFont f = font();
     f.setPixelSize(11);
     p.setFont(f);
@@ -158,9 +163,15 @@ void ImageTabs::paintEvent(QPaintEvent *)
         bool cur = i == m_main->currentIndex();
         if (cur || i == m_hover) {
             QLinearGradient g(0, b.top(), 0, b.bottom());
-            g.setColorAt(0, cur ? QColor(0xe0, 0xee, 0xfd) : QColor(0xf2, 0xf7, 0xfe));
-            g.setColorAt(1, cur ? QColor(0xb8, 0xd6, 0xfb) : QColor(0xdc, 0xea, 0xfc));
-            p.setPen(cur ? QColor(0x5b, 0x8d, 0xd4) : QColor(0xa0, 0xc0, 0xe8));
+            if (Theme::dark()) {
+                g.setColorAt(0, cur ? QColor(0x2c, 0x45, 0x66) : QColor(0x34, 0x40, 0x4f));
+                g.setColorAt(1, cur ? QColor(0x25, 0x3a, 0x57) : QColor(0x2e, 0x38, 0x45));
+                p.setPen(cur ? QColor(0x4f, 0x8f, 0xe0) : QColor(0x4a, 0x6f, 0x9e));
+            } else {
+                g.setColorAt(0, cur ? QColor(0xe0, 0xee, 0xfd) : QColor(0xf2, 0xf7, 0xfe));
+                g.setColorAt(1, cur ? QColor(0xb8, 0xd6, 0xfb) : QColor(0xdc, 0xea, 0xfc));
+                p.setPen(cur ? QColor(0x5b, 0x8d, 0xd4) : QColor(0xa0, 0xc0, 0xe8));
+            }
             p.setBrush(g);
             p.drawRoundedRect(QRectF(b).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
         }
@@ -187,7 +198,7 @@ void ImageTabs::paintEvent(QPaintEvent *)
     // dropdown arrow
     QRect a = arrowRect();
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QColor(40, 40, 40));
+    p.setPen(palette().color(QPalette::WindowText));
     p.setBrush(Qt::NoBrush);
     QPolygonF t;
     t << QPointF(a.left() + 3, a.top() + 6) << QPointF(a.right() - 3, a.top() + 6) << QPointF(a.center().x() + 0.5, a.top() + 11);
@@ -422,6 +433,11 @@ void MainWindow::createActions()
 
     // Window
     act("resetwindows", tr("&Reset Window Locations"), QString(), QKeySequence(), &MainWindow::resetPanels);
+    act("settings", tr("&Settings..."), QString(), QKeySequence::Preferences);
+    connect(m_actions["settings"], &QAction::triggered, this, [this] {
+        SettingsDialog dlg(this);
+        dlg.exec();
+    });
     QAction *transl = act("translucent", tr("&Translucent Windows"));
     transl->setCheckable(true);
     transl->setChecked(QSettings(kOrgName, kAppName).value("translucent", true).toBool());
@@ -551,6 +567,7 @@ QWidget *MainWindow::createTopArea()
     QMenu *win = mb->addMenu(tr("&Window"));
     win->addAction(A("resetwindows"));
     win->addAction(A("translucent"));
+    win->addAction(A("settings"));
     win->addSeparator();
     // panel toggles are added after panels exist (see createPanels)
     m_actions.insert("_windowmenu", win->menuAction());
@@ -560,6 +577,7 @@ QWidget *MainWindow::createTopArea()
     QMenu *help = mb->addMenu(tr("&Help"));
     help->addAction(A("help"));
     help->addAction(A("plugins"));
+    help->addAction(Icons::get("open"), tr("Open &Log Folder"), this, [] { QDesktopServices::openUrl(QUrl::fromLocalFile(Log::folder())); });
     help->addSeparator();
     help->addAction(A("about"));
     m_menus = {{"File", file}, {"Edit", edit}, {"View", viewM}, {"Image", img}, {"Layers", layers},
@@ -582,7 +600,9 @@ QWidget *MainWindow::createTopArea()
 QToolBar *MainWindow::createMainToolbar()
 {
     auto *tb = new QToolBar;
-    tb->setIconSize(QSize(16, 16));
+    const auto applyIconSize = [tb] { tb->setIconSize(QSize(Theme::current().iconSize, Theme::current().iconSize)); };
+    applyIconSize();
+    connect(Theme::notifier(), &ThemeNotifier::changed, tb, applyIconSize);
     tb->setMovable(false);
     auto A = [this](const char *id) { return m_actions[id]; };
     tb->addActions({A("new"), A("open"), A("save"), A("print")});
@@ -1209,58 +1229,8 @@ void MainWindow::createStatusBar()
 
 void MainWindow::applyStyle()
 {
-    qApp->setStyle("Fusion");
-    QPalette pal;
-    pal.setColor(QPalette::Window, QColor(0xf0, 0xf0, 0xf0));
-    pal.setColor(QPalette::WindowText, QColor(0x10, 0x10, 0x10));
-    pal.setColor(QPalette::Base, Qt::white);
-    pal.setColor(QPalette::AlternateBase, QColor(0xf5, 0xf7, 0xfa));
-    pal.setColor(QPalette::Text, QColor(0x10, 0x10, 0x10));
-    pal.setColor(QPalette::Button, QColor(0xf0, 0xf0, 0xf0));
-    pal.setColor(QPalette::ButtonText, QColor(0x10, 0x10, 0x10));
-    pal.setColor(QPalette::Highlight, QColor(0x33, 0x99, 0xff));
-    pal.setColor(QPalette::HighlightedText, Qt::white);
-    pal.setColor(QPalette::ToolTipBase, QColor(0xff, 0xff, 0xe1));
-    pal.setColor(QPalette::ToolTipText, Qt::black);
-    pal.setColor(QPalette::Disabled, QPalette::Text, QColor(0x9a, 0x9a, 0x9a));
-    pal.setColor(QPalette::Disabled, QPalette::WindowText, QColor(0x9a, 0x9a, 0x9a));
-    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x9a, 0x9a, 0x9a));
-    qApp->setPalette(pal);
-    QFont f = qApp->font();
-    if (f.pointSizeF() > 10)
-        f.setPointSizeF(9.5);
-    qApp->setFont(f);
-
-    qApp->setStyleSheet(R"(
-        #topArea { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.5 #f3f6fb, stop:1 #dbe4f1);
-                   border-bottom: 1px solid #a6b5ca; }
-        QMenuBar { background: transparent; spacing: 1px; }
-        QMenuBar::item { padding: 3px 8px; background: transparent; border: 1px solid transparent; border-radius: 2px; }
-        QMenuBar::item:selected { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f4f9fe, stop:1 #d5e7fb); border-color: #a7c6ec; }
-        QMenuBar::item:pressed { background: #cfe3fb; border-color: #84acdd; }
-        QMenu { background: #fbfbfb; border: 1px solid #979797; padding: 2px; }
-        QMenu::item { padding: 4px 28px 4px 26px; border: 1px solid transparent; border-radius: 2px; }
-        QMenu::item:selected { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #eef5fd, stop:1 #d6e7fb); border-color: #aecff7; color: #000; }
-        QMenu::item:disabled { color: #9a9a9a; }
-        QMenu::separator { height: 1px; background: #e0e0e0; margin: 3px 4px 3px 26px; }
-        QMenu::icon { padding-left: 4px; }
-        QToolBar { background: transparent; border: none; spacing: 1px; padding: 1px 3px; }
-        QToolBar::separator { width: 1px; background: #b4c2d6; margin: 4px 5px; }
-        QToolBar QLabel { color: #1a1a1a; }
-        QToolButton { border: 1px solid transparent; border-radius: 2px; padding: 2px; background: transparent; }
-        QToolButton:hover { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #fbfdff, stop:1 #d9ebfd); border-color: #8fb4e0; }
-        QToolButton:pressed, QToolButton:checked { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #e2eefb, stop:1 #bcd7f5); border-color: #6c93c4; }
-        QToolButton:disabled { background: transparent; border-color: transparent; }
-        QToolButton[popupMode="2"] { padding-right: 10px; }
-        QToolButton::menu-indicator { subcontrol-position: right center; width: 7px; }
-        QStatusBar { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f7f8fa, stop:1 #dfe5ee); border-top: 1px solid #a9b6c8; }
-        QStatusBar::item { border: none; border-left: 1px solid #b9c4d4; }
-        #historyList, #layerList { border: 1px solid #a9b4c4; background: white; }
-        #historyList::item { padding: 1px; }
-        #historyList::item:selected { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #dcebfc, stop:1 #c1dbfc); color: black; border: 1px solid #7da2ce; }
-        #panelToolbar { background: transparent; padding: 1px 0px; spacing: 0px; }
-        #panelToolbar QToolButton { padding: 1px; margin: 0px; }
-    )");
+    // palette, style sheet, font and icon colours: Window > Settings (shared with Forma)
+    Theme::applyStored();
 }
 
 // ============================================================ documents
@@ -1465,6 +1435,7 @@ void MainWindow::setActiveTool(ToolId id)
         m_prevTool = m_toolId;
     m_toolId = id;
     Tool *t = currentTool();
+    qInfo("tool: %s", qPrintable(t->name()));
     t->activate();
     m_toolsPanel->setCurrent(int(id));
     m_toolPicker->setIcon(t->icon());
@@ -1706,6 +1677,7 @@ void MainWindow::updateRecentMenu()
 
 void MainWindow::openFile(const QString &path)
 {
+    qInfo("open: %s", qPrintable(path));
     QFileInfo fi(path);
     for (int i = 0; i < m_docs.size(); ++i)
         if (QFileInfo(m_docs[i]->filePath) == fi) {
@@ -1899,6 +1871,7 @@ bool MainWindow::fileSaveAs()
 
 bool MainWindow::saveDocument(Document *d, const QString &path)
 {
+    qInfo("save: %s", qPrintable(path));
     QFileInfo fi(path);
     QString ext = fi.suffix().toLower();
     m_lastDir = fi.absolutePath();

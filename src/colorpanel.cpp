@@ -239,8 +239,8 @@ void GradientSlider::paintEvent(QPaintEvent *)
     p.setRenderHint(QPainter::Antialiasing);
     QPolygonF tri;
     tri << QPointF(x, bar.bottom() + 1) << QPointF(x - 4, height() - 0.5) << QPointF(x + 4, height() - 0.5);
-    p.setPen(QColor(30, 30, 30));
-    p.setBrush(Qt::black);
+    p.setPen(palette().color(QPalette::WindowText));
+    p.setBrush(palette().color(QPalette::WindowText));
     p.drawPolygon(tri);
 }
 
@@ -372,7 +372,7 @@ ColorsPanel::ColorsPanel(ColorState *cs, QWidget *parent) : QWidget(parent), m_c
     const int maxes[7] = {255, 255, 255, 360, 100, 100, 255};
     auto header = [](const QString &t) {
         auto *l = new QLabel(t);
-        l->setStyleSheet("color:#1e3287;");
+        l->setObjectName("colorHeader");    // coloured by the theme's style sheet
         return l;
     };
     int row = 0;

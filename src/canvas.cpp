@@ -3,6 +3,7 @@
 #include "mainwindow.h"
 #include "tools.h"
 #include "icons.h"
+#include "theme.h"
 #include "settings.h"
 
 #include <QPainter>
@@ -27,10 +28,11 @@ void Ruler::paintEvent(QPaintEvent *)
     QPainter p(this);
     const bool horiz = m_orient == Qt::Horizontal;
     QLinearGradient g(0, 0, horiz ? 0 : width(), horiz ? height() : 0);
-    g.setColorAt(0, QColor(250, 251, 253));
-    g.setColorAt(1, QColor(222, 228, 238));
+    const bool dark = Theme::dark();
+    g.setColorAt(0, dark ? QColor(0x34, 0x37, 0x3c) : QColor(250, 251, 253));
+    g.setColorAt(1, dark ? QColor(0x2b, 0x2d, 0x31) : QColor(222, 228, 238));
     p.fillRect(rect(), g);
-    p.setPen(QColor(150, 160, 175));
+    p.setPen(dark ? QColor(0x1e, 0x20, 0x23) : QColor(150, 160, 175));
     if (horiz)
         p.drawLine(0, height() - 1, width(), height() - 1);
     else
@@ -65,7 +67,7 @@ void Ruler::paintEvent(QPaintEvent *)
     QFont f = font();
     f.setPixelSize(9);
     p.setFont(f);
-    p.setPen(QColor(70, 80, 95));
+    p.setPen(dark ? QColor(0xb4, 0xba, 0xc2) : QColor(70, 80, 95));
     for (double u = firstUnit; ; u += step) {
         double pos = o + u * screenPerUnit;
         if (pos > len)
@@ -440,7 +442,7 @@ void CanvasView::paintEvent(QPaintEvent *e)
 {
     QPainter p(viewport());
     const QRect exposed = e->rect();
-    p.fillRect(exposed, kWorkspace);
+    p.fillRect(exposed, Theme::dark() ? QColor(0x23, 0x25, 0x28) : kWorkspace);
 
     const QPointF o = imageOrigin();
     const double tw = m_doc->width() * m_zoom, th = m_doc->height() * m_zoom;

@@ -349,6 +349,7 @@ void Document::resetHistory(const QString &name, const QIcon &icon)
 
 void Document::pushHistory(const QString &name, const QIcon &icon)
 {
+    qInfo("did %s", qPrintable(name));
     if (m_historyIndex < m_savedIndex)
         m_savedIndex = -1;                       // saved state is no longer reachable
     m_history.resize(m_historyIndex + 1);
@@ -381,6 +382,7 @@ void Document::jumpTo(int index)
 {
     if (index < 0 || index >= m_history.size() || index == m_historyIndex)
         return;
+    qInfo("history: to step %d of %d", index, int(m_history.size()) - 1);
     m_historyIndex = index;
     restoreState(m_history[index].state);
     emit historyChanged();
