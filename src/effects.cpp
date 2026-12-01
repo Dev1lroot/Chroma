@@ -900,6 +900,62 @@ static void fxOutline(const QImage &s, QImage &d, const QRect &r, const QVariant
     });
 }
 
+// Drop shadow: the layer's alpha, shifted by (offsetX, offsetY), widened by `spread`, softened by `size`,
+// tinted and placed underneath the layer's own pixels.
+static void fxDropShadow(const QImage &s, QImage &d, const QRect &r, const QVariantMap &p)
+{
+    const int w = s.width(), h = s.height();
+    const int dx = p["offsetX"].toInt(), dy = p["offsetY"].toInt();
+    const int size = std::max(0, p["size"].toInt());
+    const double spread = std::clamp(p["spread"].toDouble() / 100.0, 0.0, 0.99);
+    const double opacity = std::clamp(p["opacity"].toDouble() / 100.0, 0.0, 1.0);
+    const bool knockout = p["knockout"].toBool();
+    QColor col = Qt::black;
+    switch (p["color"].toInt()) {
+    case 1: col = p["_primary"].value<QColor>(); break;
+    case 2: col = p["_secondary"].value<QColor>(); break;
+    default: break;
+    }
+    if (!col.isValid())
+        col = Qt::black;
+    const double colA = col.alphaF();
+
+    // with a selection only the selected pixels cast the shadow; it still lands anywhere on the layer
+    const QImage sel = p.value("_selection").value<QImage>();
+
+    // shifted alpha mask (premultiplied black, so the blur only carries coverage)
+    QImage mask(s.size(), QImage::Format_ARGB32_Premultiplied);
+    parallelRows(0, h - 1, [&](int y) {
+        QRgb *o = reinterpret_cast<QRgb *>(const_cast<uchar *>(mask.constScanLine(y)));
+        const int sy = y - dy;
+        if (sy < 0 || sy >= h) {
+            std::fill(o, o + w, 0u);
+            return;
+        }
+        const QRgb *row = reinterpret_cast<const QRgb *>(s.constScanLine(sy));
+        const uchar *sm = sel.isNull() ? nullptr : sel.constScanLine(sy);
+        for (int x = 0; x < w; ++x) {
+            const int sx = x - dx;
+            o[x] = sx < 0 || sx >= w ? 0u : qRgba(0, 0, 0, sm ? qAlpha(row[sx]) * sm[sx] / 255 : qAlpha(row[sx]));
+        }
+    });
+    mask = gaussianBlur(mask, size);
+
+    perPixel(s, d, r, [&](QRgb px, int x, int y) {
+        double sa = qAlpha(reinterpret_cast<const QRgb *>(mask.constScanLine(y))[x]) / 255.0;
+        sa = std::min(1.0, sa / (1.0 - spread)) * opacity * colA;
+        // the layer's own pixels stay on top; "shadow only" removes just the pixels that cast it
+        double fa = qAlpha(px) / 255.0;
+        if (knockout)
+            fa *= sel.isNull() ? 0.0 : 1.0 - sel.constScanLine(y)[x] / 255.0;
+        const double oa = fa + sa * (1 - fa);
+        if (oa <= 0)
+            return qRgba(0, 0, 0, 0);
+        auto ch = [&](int f, int c) { return clamp255((f * fa + c * sa * (1 - fa)) / oa); };
+        return qRgba(ch(qRed(px), col.red()), ch(qGreen(px), col.green()), ch(qBlue(px), col.blue()), clamp255(oa * 255));
+    });
+}
+
 static void fxOilPainting(const QImage &s, QImage &d, const QRect &r, const QVariantMap &p)
 {
     const int rad = p["brush"].toInt();
@@ -1385,6 +1441,12 @@ const QVector<EffectDef> &effectRegistry()
     fx("Maps", QO::tr("Normalize Normal Map"), {}, fxNormalize);
     fx("Maps", QO::tr("Flip Normal Green (OpenGL / DirectX)"), {}, fxFlipGreen);
 
+    fx("Stylize", QO::tr("Drop Shadow"), {P("offsetX", QO::tr("Offset X"), -200, 200, 8), P("offsetY", QO::tr("Offset Y"), -200, 200, 8),
+                                           P("size", QO::tr("Size (blur)"), 0, 200, 10), P("spread", QO::tr("Spread"), 0, 100, 0),
+                                           P("opacity", QO::tr("Opacity"), 0, 100, 60),
+                                           C("color", QO::tr("Color"), {QO::tr("Black"), QO::tr("Primary color"), QO::tr("Secondary color")}),
+                                           B("knockout", QO::tr("Shadow only (knock out layer)"), false)}, fxDropShadow);
+    reg.last().selectionIsSource = true;
     fx("Stylize", QO::tr("Edge Detect"), {P("angle", QO::tr("Angle"), -180, 180, 45, EffectParam::Angle)}, fxEdgeDetect);
     fx("Stylize", QO::tr("Emboss"), {P("angle", QO::tr("Angle"), -180, 180, 0, EffectParam::Angle)}, fxEmboss);
     fx("Stylize", QO::tr("Outline"), {P("thickness", QO::tr("Thickness"), 1, 50, 3), P("intensity", QO::tr("Intensity"), 0, 100, 50)}, fxOutline);
@@ -1396,6 +1458,15 @@ void runEffect(Document *doc, const EffectDef &def, const QVariantMap &params, c
 {
     QImage src = backup.convertToFormat(QImage::Format_ARGB32);
     QImage dst = src.copy();
+    if (def.selectionIsSource) {
+        QVariantMap p = params;
+        if (doc->hasSelection())
+            p["_selection"] = doc->selectionMask();
+        def.apply(src, dst, doc->rect(), p);
+        doc->activeImage() = dst.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        doc->invalidate(doc->rect());
+        return;
+    }
     QRect roi = doc->selectionBounds();
     if (roi.isEmpty())
         return;

@@ -29,6 +29,8 @@ struct EffectDef {
     QString icon;
     QKeySequence shortcut;
     bool adjustment = false;
+    // the selection picks what the effect reads (passed as "_selection", Alpha8) instead of clipping its output
+    bool selectionIsSource = false;
     QVector<EffectParam> params;
     EffectFn apply;
 };

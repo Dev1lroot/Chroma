@@ -1,3 +1,4 @@
+#include <cstring>
 // Headless end-to-end test: drives the real tools with synthetic input.
 // Run with QT_QPA_PLATFORM=offscreen ./chroma_selftest [screenshot-dir]
 #include "mainwindow.h"
@@ -693,6 +694,50 @@ int main(int argc, char **argv)
         CHECK(dst.pixel(0, 0) == qRgba(0, 0, 0, 0) && dst.pixel(1, 0) == qRgba(0, 0, 0, 127) &&
               dst.pixel(2, 0) == qRgba(0, 0, 0, 255) && dst.pixel(3, 0) == qRgba(0, 0, 0, 100),
               "Black and Alpha: white turns transparent, darkness becomes opacity of black");
+    }
+
+    for (const EffectDef &def : effectRegistry()) {
+        if (def.name != "Drop Shadow")
+            continue;
+        QImage src(40, 40, QImage::Format_ARGB32), dst;
+        src.fill(qRgba(0, 0, 0, 0));
+        for (int y = 10; y < 20; ++y)
+            for (int x = 10; x < 20; ++x)
+                src.setPixel(x, y, qRgba(255, 255, 255, 255));
+        QVariantMap p{{"offsetX", 6}, {"offsetY", -4}, {"size", 0}, {"spread", 0}, {"opacity", 100}, {"color", 0}, {"knockout", false}};
+        dst = src.copy();
+        def.apply(src, dst, src.rect(), p);
+        CHECK(dst.pixel(23, 8) == qRgba(0, 0, 0, 255) && dst.pixel(12, 12) == qRgba(255, 255, 255, 255) &&
+              qAlpha(dst.pixel(12, 18)) == 255 && qAlpha(dst.pixel(5, 5)) == 0 && qAlpha(dst.pixel(23, 18)) == 0,
+              "Drop Shadow: shadow follows the offset and sits under the layer");
+        p["opacity"] = 50;
+        p["knockout"] = true;
+        dst = src.copy();
+        def.apply(src, dst, src.rect(), p);
+        CHECK(qAlpha(dst.pixel(17, 12)) == 128 && qRed(dst.pixel(17, 12)) == 0 && qAlpha(dst.pixel(12, 18)) == 0, "Drop Shadow: opacity and knock-out");
+
+        // with a selection: only selected pixels cast, the shadow lands outside the selection, other drawings stay on top
+        QImage two(60, 40, QImage::Format_ARGB32);
+        two.fill(qRgba(0, 0, 0, 0));
+        for (int y = 10; y < 20; ++y)
+            for (int x = 10; x < 20; ++x) {
+                two.setPixel(x, y, qRgba(255, 255, 255, 255));
+                two.setPixel(x + 30, y, qRgba(0, 255, 0, 255));
+            }
+        two.setPixel(22, 12, qRgba(0, 0, 255, 120));   // a translucent stroke where the shadow falls
+        QImage sel(two.size(), QImage::Format_Alpha8);
+        sel.fill(0);
+        for (int y = 5; y < 25; ++y)
+            std::memset(sel.scanLine(y) + 5, 255, 20);
+        p = {{"offsetX", 4}, {"offsetY", 0}, {"size", 0}, {"spread", 0}, {"opacity", 100}, {"color", 0}, {"knockout", false},
+             {"_selection", sel}};
+        dst = two.copy();
+        def.apply(two, dst, two.rect(), p);
+        CHECK(dst.pixel(12, 12) == qRgba(255, 255, 255, 255) && dst.pixel(48, 12) == qRgba(0, 255, 0, 255) &&
+              dst.pixel(42, 12) == qRgba(0, 255, 0, 255) && qAlpha(dst.pixel(52, 12)) == 0,
+              "Drop Shadow + selection: drawings untouched, only the selection casts");
+        CHECK(dst.pixel(23, 15) == qRgba(0, 0, 0, 255) && qAlpha(dst.pixel(22, 12)) == 255 && qBlue(dst.pixel(22, 12)) == 120,
+              "Drop Shadow + selection: shadow reaches past the selection edge and sits under translucent strokes");
     }
 
     {

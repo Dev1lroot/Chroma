@@ -102,7 +102,7 @@ Hue/Saturation, Invert Colors, Levels, Posterize, Sepia.
 Gaussian, Motion, Radial, Unfocus, Zoom), Distort (Bulge, Frosted Glass, Pixelate,
 Polar Inversion, Twist, Wobble), Noise (Add Noise, Median), Photo (Glow, Red Eye Removal,
 Sharpen, Soften Portrait, Vignette), Render (Clouds, Julia, Mandelbrot), Stylize
-(Edge Detect, Emboss, Outline, Relief). Ctrl+F repeats the last effect.
+(Drop Shadow, Edge Detect, Emboss, Outline, Relief). Ctrl+F repeats the last effect.
 
 **Files** — open anything Qt can read (PNG, JPEG, BMP, GIF, TIFF, WebP, ICO, …) and
 .ora; save .ora (layers, blend modes, opacity) or flattened PNG/JPEG/BMP/TIFF/WebP
