@@ -15,7 +15,7 @@ stored as **OpenRaster (.ora)**, the open format shared with GIMP, Krita and MyP
 
 ## Build
 
-Requirements: Qt 6 (Widgets, PrintSupport), zlib, CMake ≥ 3.20, a C++17 compiler.
+Requirements: Qt 6 (Widgets, PrintSupport, Network, Qml), zlib, CMake ≥ 3.20, a C++17 compiler.
 
 Quick way: `./build.sh` (add `test`, `install`, `run`, `clean` or `debug`; see `./build.sh --help`).
 Or by hand:
@@ -43,6 +43,7 @@ screenshots):
 
 ```sh
 QT_QPA_PLATFORM=offscreen ./build/chroma_selftest [screenshot-dir]
+QT_QPA_PLATFORM=offscreen ./build/chroma_api_tests        # the API and LAN sessions
 ```
 
 ## What's in it
@@ -91,7 +92,8 @@ it off; merging the masked layer down onto its mask applies the mask permanently
 **Image** — crop to selection, resize (best quality / bilinear / nearest), canvas
 size with 9-way anchor, flip, rotate 90°/180°, flatten.
 
-**Edit** — undo/redo plus clickable history list; cut, copy, copy merged, paste (as a
+**Edit** — undo/redo plus clickable history list (each step tagged with who made it once
+more than one person or script has worked on the image); cut, copy, copy merged, paste (as a
 movable floating selection, with an offer to expand the canvas), paste into new
 layer / new image; select all, deselect, invert, erase and fill selection.
 
@@ -175,6 +177,26 @@ reopening is instant. `CHROMA_BLENDER`, `CHROMA_ASSIMP` and `CHROMA_FBX2GLTF`
 point at tools outside `$PATH`. Software-rendered, so it needs
 no GPU drivers; `-DCHROMA_MODELVIEW=OFF` skips it.
 
+## Collaborate
+
+Scripts, agents and other people can work on the image open in a running Chroma while
+you watch it change. See [`API.md`](API.md).
+
+- **Local API** — at start Chroma listens on a socket only your user can open
+  (`$XDG_RUNTIME_DIR/chroma-api.sock`). `tools/chroma-api` (installed as `chroma-api`,
+  also a Python module) calls it: `chroma-api call draw.rect '{"rect":[0,0,50,50]}'`,
+  `chroma-api eval script.js`, `chroma-api watch`.
+- **Script Console** (*Collaborate → Script Console*, Ctrl+Alt+J) — JavaScript with
+  `chroma.<group>.<method>({...})`; a whole run is one History step, and a run that throws
+  changes nothing.
+- **LAN sessions** — *Collaborate → Host Session...* shares the current image on a TCP port
+  (default 47801) with a password; others pick *Join Session...* and get it in a tab of its own.
+  Everyone edits with the normal tools; the host's image is the one that counts, Undo on a
+  guest is done by the host, and each History step carries the name of whoever made it.
+  Where the others look and point is drawn over the canvas, *People* jumps to their view,
+  and *Send Message* shows text in everyone's status bar. The traffic is not encrypted: use
+  it on a network you trust.
+
 ## Plugins
 
 Plugins are Qt shared libraries implementing `Chroma::Plugin` from
@@ -242,17 +264,26 @@ directories above.
 | `src/mainwindow.*` | menus, toolbars, options bar, image tabs, commands |
 | `src/animpanel.*` | animation preview window |
 | `src/pluginapi.h`, `src/pluginhost.*` | plugin API and loader |
+| `src/api.*` | the command API (and `script.eval`) used by scripts, agents and session peers |
+| `src/session.*` | the local API socket and LAN sessions (host, guests, presence, chat) |
+| `src/collab.cpp` | the Collaborate menu, window-level API methods, Script Console, peers on the canvas |
+| `tools/chroma_api.py` | `chroma-api`, the command-line client and Python module |
 | `plugins/examples/` | example plugins (hello, histogram, export layers) |
 | `plugins/modelview/` | 3D model preview plugin: model loaders (`meshio`), converter middleware (`convert`), software rasterizer (`meshrender`), window |
 | `tests/selftest.cpp` | headless end-to-end test |
+| `tests/test_api.cpp` | headless tests of the API and of a host and guest over loopback |
 
 ## License
 
 Copyright (C) 2026 David Eichendorf
 
 Chroma is free software: you can redistribute it and/or modify it under the terms
-of the GNU General Public License as published by the Free Software Foundation, either
-version 3 of the License, or (at your option) any later version. It is distributed in
-the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+of the GNU Affero General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version. It is distributed
+in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
 warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [`LICENSE`](LICENSE)
 for the full text.
+
+Under the AGPL, anyone who lets other people use a modified Chroma over a network
+(for example a hosted Collaborate session or a service built on its API) must
+offer them its source code.

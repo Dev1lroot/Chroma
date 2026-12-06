@@ -5,6 +5,8 @@
 #include <QPointer>
 #include <QTransform>
 #include <functional>
+#include <memory>
+#include <QJsonObject>
 #include <QVariantMap>
 #include "settings.h"
 #include "tools.h"
@@ -23,7 +25,10 @@ class QToolButton;
 class QToolBar;
 class QMenu;
 class QActionGroup;
+class QTimer;
 struct EffectDef;
+class Api;
+class Session;
 
 class ImageTabs : public QWidget
 {
@@ -124,6 +129,16 @@ public:
     void setFloodRegions(QObject *context, std::function<QImage(const QSize &)> regions);
     QImage floodRegions(const QSize &size) const;
     class AnimationPanel *animationPanel() const { return m_animPanel; }
+
+    // Collaborate (collab.cpp): the command API, the local socket and LAN sessions
+    Api &api() { return *m_api; }
+    Session &session() { return *m_session; }
+    // `doc` is a LAN session guest's copy: its Undo, Redo and History belong to the host
+    bool isSharedGuest(const Document *doc) const;
+    // History navigation (the panel, the first/last buttons): on the host's image for a guest
+    void historyJump(int index);
+    // the others in the session, over the shared image's canvas
+    void paintPeers(QPainter &p, CanvasView *view);
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -233,6 +248,21 @@ private:
     void resetPanels();
     void showHelp();
     void showAbout();
+
+    // collaborate (collab.cpp)
+    void buildCollab();
+    void addWindowMethods();
+    void hostSession();
+    void joinSession();
+    void updateCollabUi();
+    QWidget *createScriptConsole();
+    CanvasView *viewOf(const Document *doc) const;
+    std::unique_ptr<Api> m_api;
+    Session *m_session = nullptr;
+    QMenu *m_collabMenu = nullptr;
+    QLabel *m_collabLabel = nullptr;
+    QTimer *m_presenceTimer = nullptr;
+    QJsonObject m_lastPresence;
 
     ToolSettings m_settings;
     ColorState m_colors;

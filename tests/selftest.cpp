@@ -11,6 +11,9 @@
 #include "colorpanel.h"
 #include "dialogs.h"
 #include "theme.h"
+#include "api.h"
+#include "session.h"
+#include "panels.h"
 
 #include <QApplication>
 #include <QAction>
@@ -29,6 +32,12 @@
 #include <QPainter>
 #include <QTimer>
 #include <QScrollBar>
+#include <QPlainTextEdit>
+#include <QLocalSocket>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QThread>
 #include <cstdio>
 
 static int g_fail = 0, g_pass = 0;
@@ -421,6 +430,9 @@ int main(int argc, char **argv)
     // keep the user's real settings untouched
     qputenv("XDG_CONFIG_HOME", QDir::temp().filePath("chroma-selftest-config").toUtf8());
     qputenv("XDG_CACHE_HOME", QDir::temp().filePath("chroma-selftest-cache").toUtf8());
+    // the local API listens here (not where a Chroma the user runs listens)
+    const QString apiSocket = QDir::temp().filePath(QStringLiteral("chroma-selftest-%1.sock").arg(QCoreApplication::applicationPid()));
+    qputenv("CHROMA_API_SOCKET", apiSocket.toUtf8());
     QApplication app(argc, argv);
     if (argc > 1)
         g_shotDir = argv[1];
@@ -1431,6 +1443,134 @@ int main(int argc, char **argv)
                 timeIt(qPrintable(def.name), [&] { runEffect(big, def, p, backup); });
             }
         timeIt("undo", [&] { w.action("undo")->trigger(); });
+    }
+
+    std::printf("[collaborate]\n");
+    {
+        auto *cd = new Document(QSize(200, 150), Qt::white);
+        cd->resetHistory("New Image", Icons::get("new"));
+        w.addDocument(cd, false);
+        pump();
+        auto waitFor = [](const std::function<bool()> &cond, int ms = 5000) {
+            QElapsedTimer t;
+            t.start();
+            while (!cond()) {
+                if (t.elapsed() > ms)
+                    return false;
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(2);
+            }
+            return true;
+        };
+        QMenu *collab = nullptr;
+        for (QAction *a : w.findChildren<QMenuBar *>().value(0)->actions())
+            if (a->menu() && a->text().remove('&') == "Collaborate")
+                collab = a->menu();
+        CHECK(collab && collab->findChild<QAction *>("collab_host") && collab->findChild<QAction *>("collab_join"),
+              "Collaborate menu with Host Session and Join Session");
+
+        // the Script Console: one History step for a whole run
+        w.action("winscript")->setChecked(true);
+        pump();
+        auto *code = w.findChild<QPlainTextEdit *>("scriptCode");
+        auto *out = w.findChild<QPlainTextEdit *>("scriptOutput");
+        auto *run = w.findChild<QPushButton *>("scriptRun");
+        CHECK(code && out && run, "Script Console window");
+        if (code && run) {
+            code->setPlainText("chroma.layer.add({name: 'Script'});\n"
+                               "for (var i = 0; i < 3; i++) chroma.draw.rect({rect: [10 + i * 30, 10, 20, 20], color: '#0000ff'});\n"
+                               "log('layers', chroma.doc.info().layers);");
+            const int steps = cd->history().size();
+            run->click();
+            pump();
+            CHECK(cd->layerCount() == 2 && near(comp(75, 15), Qt::blue) && cd->history().size() == steps + 1,
+                  "a script draws, as one History step");
+            CHECK(out->toPlainText().contains("layers 2"), "the script's log shows in the console");
+            code->setPlainText("chroma.image.flatten(); throw new Error('oops');");
+            run->click();
+            pump();
+            CHECK(cd->layerCount() == 2 && out->toPlainText().contains("oops"), "a script that throws changes nothing");
+        }
+        w.action("winscript")->setChecked(false);
+
+        // the local API: a client's steps carry its name in the History
+        QLocalSocket sock;
+        sock.connectToServer(apiSocket);
+        CHECK(sock.waitForConnected(2000), "the local API socket answers");
+        sock.write("{\"name\":\"Claude\"}\n{\"id\":1,\"method\":\"draw.rect\",\"params\":{\"rect\":[150,100,20,20],\"color\":\"#00ff00\"}}\n");
+        QByteArray got;
+        waitFor([&] { got += sock.readAll(); return got.contains("\"id\":1"); });
+        CHECK(near(comp(160, 110), Qt::green) && cd->history().last().author == "Claude", "an API client draws, credited by name");
+        auto *list = w.findChild<HistoryList *>("historyList");
+        CHECK(list && list->count() == cd->history().size() && list->item(list->count() - 1)->data(Qt::UserRole + 1).toString() == "Claude",
+              "the History panel shows who made the step");
+        shot("collab_history");
+        sock.disconnectFromServer();
+
+        // hosting: a guest's change comes in under its name, and where it points shows on the canvas
+        QString err;
+        CHECK(w.api().call("session.host", {{"port", 0}, {"password", "pw"}, {"name", "Hostie"}}, &err).isObject(),
+              "hosting the current image");
+        CHECK(w.session().mode() == Session::Hosting && w.session().document() == cd, "the session shares the current image");
+        Document *gd = nullptr;
+        Api ga([&] { return gd; });
+        Session guest(ga);
+        QObject::connect(&guest, &Session::joinedDocument, [&](Document *d) { gd = d; });
+        guest.join("127.0.0.1", w.session().port(), "pw", "Ann");
+        CHECK(waitFor([&] { return gd && gd->layerCount() == 2; }), "a guest joins and gets the image");
+        if (gd) {
+            ga.call("draw.rect", {{"rect", QJsonArray{0, 120, 30, 30}}, {"color", "#ff00ff"}}, &err);
+            CHECK(waitFor([&] { return near(comp(10, 130), Qt::magenta); }) && cd->history().last().author == "Ann",
+                  "the guest's change shows here, credited to the guest");
+            guest.sendPresence({{"active", true}, {"cursor", QJsonArray{100, 75}}, {"tool", "Paintbrush"},
+                                {"view", QJsonArray{0, 0, 120, 90}}});
+            CHECK(waitFor([&] { return !w.session().peers().empty() && w.session().peers()[0].presence.contains("cursor"); }),
+                  "the guest's pointer comes in");
+            pump();
+            const QImage canvas = w.view()->viewport()->grab().toImage();
+            const QPointF c = w.view()->imageToView(QPointF(100, 75)) + QPointF(2, 6);
+            const QColor under = canvas.pixelColor(c.toPoint());
+            CHECK(under.blue() > 180 && under.red() < 100, "the guest's pointer is drawn over the canvas in its colour");
+            shot("collab_hosting");
+            // their Undo is done here
+            guest.requestHistory(false);
+            CHECK(waitFor([&] { return near(comp(10, 130), Qt::white); }), "the guest's Undo undoes the shared image");
+        }
+        w.api().call("session.leave", {}, &err);
+        CHECK(waitFor([&] { return guest.mode() == Session::Off; }), "stopping hosting ends the session for the guest");
+
+        // joining: the shared image opens in a tab; Undo there goes to the host
+        auto hd = std::make_unique<Document>(QSize(80, 60), Qt::white);
+        hd->resetHistory("New Image", Icons::get("new"));
+        Api ha([&] { return hd.get(); });
+        Session host(ha);
+        CHECK(host.host(hd.get(), 0, "pw", "Remote", &err), "a second Chroma hosts");
+        ha.call("draw.rect", {{"rect", QJsonArray{0, 0, 40, 30}}, {"color", "#ff0000"}}, &err);
+        const int tabs = w.documents().size();
+        w.api().call("session.join", {{"address", "127.0.0.1"}, {"port", host.port()}, {"password", "pw"}, {"name", "Me"}}, &err);
+        CHECK(waitFor([&] { return w.documents().size() == tabs + 1 && w.session().mode() == Session::Joined; }),
+              "joining opens the shared image in a tab");
+        Document *mine = w.session().document();
+        CHECK(mine && w.document() == mine && near(comp(10, 10), Qt::red) && mine->displayName().contains("Remote"),
+              "the tab shows the host's image, named after it");
+        CHECK(w.action("undo")->isEnabled(), "Undo follows the host's history");
+        w.setActiveTool(ToolId::Rectangle);
+        w.setActiveTool(ToolId::Brush);
+        w.colors().setPrimary(Qt::blue);
+        w.settings().brushWidth = 6;
+        drag({50, 50}, {70, 50});
+        CHECK(waitFor([&] { return near(QColor::fromRgba(hd->composite().pixel(60, 50)), Qt::blue); }) &&
+                  hd->history().last().author == "Me" && hd->history().last().name == "Paintbrush",
+              "a stroke here reaches the host, credited to us");
+        CHECK(waitFor([&] { return list->count() == hd->history().size(); }), "the History panel lists the host's steps");
+        shot("collab_joined");
+        w.action("undo")->trigger();
+        CHECK(waitFor([&] { return near(comp(60, 50), Qt::white) && near(QColor::fromRgba(hd->composite().pixel(60, 50)), Qt::white); }),
+              "Undo in the shared tab is done by the host");
+        host.leave();
+        CHECK(waitFor([&] { return w.session().mode() == Session::Off; }) && w.documents().contains(mine),
+              "when the host stops, the copy stays open");
+        w.colors().setPrimary(Qt::black);
     }
 
     std::printf("[theme]\n");

@@ -12,7 +12,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets PrintSupport)
+find_package(Qt6 REQUIRED COMPONENTS Widgets PrintSupport Network Qml)
 find_package(ZLIB REQUIRED)
 
 file(GLOB CORE_SOURCES src/*.cpp src/*.h)
@@ -20,7 +20,7 @@ list(REMOVE_ITEM CORE_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
 
 add_library(chromacore STATIC ${CORE_SOURCES})
 target_include_directories(chromacore PUBLIC src)
-target_link_libraries(chromacore PUBLIC Qt6::Widgets Qt6::PrintSupport ZLIB::ZLIB)
+target_link_libraries(chromacore PUBLIC Qt6::Widgets Qt6::PrintSupport Qt6::Network Qt6::Qml ZLIB::ZLIB)
 target_compile_options(chromacore PRIVATE -Wall -Wno-unused-parameter)
 
 add_executable(chroma src/main.cpp data/chroma.qrc)          # app icon embedded for the window
@@ -66,6 +66,9 @@ endif()
 
 option(CHROMA_TESTS "Build the headless self-test" ON)
 if(CHROMA_TESTS)
+  # the command API and LAN sessions, without a window
+  add_executable(chroma_api_tests tests/test_api.cpp)
+  target_link_libraries(chroma_api_tests PRIVATE chromacore)
   add_executable(chroma_selftest tests/selftest.cpp)
   target_link_libraries(chroma_selftest PRIVATE chromacore)
   if(CHROMA_EXAMPLE_PLUGINS)
@@ -89,6 +92,8 @@ foreach(list ${LOCAL_PLUGIN_LISTS})
 endforeach()
 
 install(TARGETS chroma RUNTIME DESTINATION bin)
+# the command-line client (and Python module) for the API, see API.md
+install(PROGRAMS tools/chroma_api.py DESTINATION bin RENAME chroma-api)
 
 # desktop integration: launcher, "Open With" for image types, app icon
 configure_file(data/chroma.desktop.in ${CMAKE_BINARY_DIR}/chroma.desktop @ONLY)

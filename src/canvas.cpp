@@ -472,6 +472,7 @@ void CanvasView::paintEvent(QPaintEvent *e)
 
     m_main->paintCanvasOverlays(p, QTransform::fromTranslate(o.x(), o.y()).scale(m_zoom, m_zoom));
     drawSelection(p);
+    m_main->paintPeers(p, this);
     if (Tool *t = m_main->currentTool())
         t->paintOverlay(p, this);
 }

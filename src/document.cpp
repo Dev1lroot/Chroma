@@ -172,6 +172,8 @@ void compositeLayers(QImage &dst, const QVector<Layer> &layers, const QRect &rec
     }
 }
 
+QString Document::s_defaultAuthor;
+
 Document::Document(const QSize &size, const QColor &background, QObject *parent)
     : QObject(parent), m_size(size)
 {
@@ -340,7 +342,7 @@ void Document::restoreState(const DocState &s)
 void Document::resetHistory(const QString &name, const QIcon &icon)
 {
     m_history.clear();
-    m_history.append({name, icon, captureState()});
+    m_history.append({name, icon, captureState(), currentAuthor()});
     m_historyIndex = 0;
     m_savedIndex = 0;
     emit historyChanged();
@@ -353,10 +355,11 @@ void Document::pushHistory(const QString &name, const QIcon &icon)
     if (m_historyIndex < m_savedIndex)
         m_savedIndex = -1;                       // saved state is no longer reachable
     m_history.resize(m_historyIndex + 1);
-    m_history.append({name, icon, captureState()});
+    m_history.append({name, icon, captureState(), currentAuthor()});
     m_historyIndex = m_history.size() - 1;
     emit historyChanged();
     emit dirtyChanged();
+    emit edited(name);
 }
 
 void Document::replaceTopHistory()
@@ -364,6 +367,13 @@ void Document::replaceTopHistory()
     if (m_historyIndex < 0)
         return;
     m_history[m_historyIndex].state = captureState();
+    emit edited(m_history[m_historyIndex].name);
+}
+
+void Document::revertToCurrent()
+{
+    if (m_historyIndex >= 0)
+        restoreState(m_history[m_historyIndex].state);
 }
 
 void Document::undo()
@@ -383,10 +393,17 @@ void Document::jumpTo(int index)
     if (index < 0 || index >= m_history.size() || index == m_historyIndex)
         return;
     qInfo("history: to step %d of %d", index, int(m_history.size()) - 1);
+    const int from = m_historyIndex;
     m_historyIndex = index;
     restoreState(m_history[index].state);
     emit historyChanged();
     emit dirtyChanged();
+    if (index == from - 1)
+        emit edited(tr("Undo %1").arg(m_history[from].name));
+    else if (index == from + 1)
+        emit edited(tr("Redo %1").arg(m_history[index].name));
+    else
+        emit edited(tr("History: %1").arg(m_history[index].name));
 }
 
 void Document::setLayers(const QVector<Layer> &layers, const QSize &size, int active)
@@ -417,7 +434,7 @@ void Document::notifyStructureChanged()
 QString Document::displayName() const
 {
     if (filePath.isEmpty())
-        return tr("Untitled");
+        return title.isEmpty() ? tr("Untitled") : title;
     return QFileInfo(filePath).fileName();
 }
 

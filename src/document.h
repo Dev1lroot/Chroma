@@ -37,6 +37,7 @@ struct HistoryItem {
     QString name;
     QIcon icon;
     DocState state;
+    QString author;             // who made the step (the History panel shows it; see Document::author)
 };
 
 // Draws one layer onto dst (premultiplied) within rect r, honouring its blend mode and opacity.
@@ -97,6 +98,15 @@ public:
     void undo();
     void redo();
     void jumpTo(int index);
+    // Who the steps made from now on are credited to; empty: defaultAuthor() (the Collaborate name).
+    QString author;
+    QString currentAuthor() const { return author.isEmpty() ? s_defaultAuthor : author; }
+    static QString defaultAuthor() { return s_defaultAuthor; }
+    static void setDefaultAuthor(const QString &name) { s_defaultAuthor = name; }
+    // Puts a whole state in place (layers, selection, size) without touching the history.
+    void restore(const DocState &s) { restoreState(s); }
+    // Back to the current history step's state: throws away changes not pushed yet.
+    void revertToCurrent();
 
     // structural edits (caller pushes history afterwards)
     void setLayers(const QVector<Layer> &layers, const QSize &size, int active);
@@ -105,6 +115,7 @@ public:
 
     // file
     QString filePath;
+    QString title;              // the name shown while there is no file (a LAN session's shared image)
     double dpi = 96.0;
     QString displayName() const;
     bool isDirty() const { return m_historyIndex != m_savedIndex; }
@@ -119,6 +130,9 @@ signals:
     void sizeChanged();
     void dirtyChanged();
     void stateRestored();
+    // A step was made (pushHistory), changed (replaceTopHistory) or the history moved (undo, redo, jumpTo):
+    // `what` names it ("Paintbrush", "Undo Paintbrush"). A LAN session sends the image on after it.
+    void edited(const QString &what);
 
 private:
     void restoreState(const DocState &s);
@@ -138,4 +152,5 @@ private:
     int m_historyIndex = -1;
     int m_savedIndex = 0;
     int m_layerCounter = 1;
+    static QString s_defaultAuthor;
 };

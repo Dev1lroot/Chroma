@@ -11,8 +11,11 @@
 #include "pluginhost.h"
 #include "theme.h"
 #include "log.h"
+#include "api.h"
+#include "session.h"
 
 #include <QApplication>
+#include <climits>
 #include <QStackedWidget>
 #include <QMenuBar>
 #include <QMenu>
@@ -273,6 +276,7 @@ MainWindow::MainWindow()
     setMenuWidget(createTopArea());
     createPanels();
     createStatusBar();
+    buildCollab();
     connect(m_workspace, &Workspace::resized, this, [this] {
         m_stack->setGeometry(m_workspace->rect());
         layoutPanels(false);
@@ -297,6 +301,11 @@ MainWindow::MainWindow()
 MainWindow::~MainWindow()
 {
     qApp->removeEventFilter(this);
+    if (m_session) {   // (first: leaving says so, and nothing here should hear it anymore)
+        m_session->disconnect(this);
+        delete m_session;
+        m_session = nullptr;
+    }
 }
 
 Document *MainWindow::document() const { return m_current >= 0 ? m_docs[m_current] : nullptr; }
@@ -421,14 +430,12 @@ void MainWindow::createActions()
     act("histfirst", tr("Rewind to Beginning"), "first");
     connect(m_actions["histfirst"], &QAction::triggered, this, [this] {
         if (!document()) return;
-        prepareHistoryNavigation();
-        document()->jumpTo(0);
+        historyJump(0);
     });
     act("histlast", tr("Fast-forward to End"), "last");
     connect(m_actions["histlast"], &QAction::triggered, this, [this] {
         if (!document()) return;
-        prepareHistoryNavigation();
-        document()->jumpTo(document()->history().size() - 1);
+        historyJump(INT_MAX);
     });
 
     // Window
@@ -574,6 +581,8 @@ QWidget *MainWindow::createTopArea()
     win->addSeparator();
     win->addActions({A("nexttab"), A("prevtab")});
 
+    m_collabMenu = mb->addMenu(tr("&Collaborate"));   // (filled by buildCollab)
+
     QMenu *help = mb->addMenu(tr("&Help"));
     help->addAction(A("help"));
     help->addAction(A("plugins"));
@@ -581,7 +590,7 @@ QWidget *MainWindow::createTopArea()
     help->addSeparator();
     help->addAction(A("about"));
     m_menus = {{"File", file}, {"Edit", edit}, {"View", viewM}, {"Image", img}, {"Layers", layers},
-               {"Adjustments", m_menuAdjust}, {"Effects", m_menuEffects}, {"Window", win}, {"Help", help}};
+               {"Adjustments", m_menuAdjust}, {"Effects", m_menuEffects}, {"Window", win}, {"Collaborate", m_collabMenu}, {"Help", help}};
 
     left->addWidget(mb);
     m_mainBar = createMainToolbar();
@@ -1321,6 +1330,8 @@ void MainWindow::setCurrentDocument(int i)
         m_views[i]->setFocus();
     }
     m_historyPanel->setDocument(document());
+    if (m_session)
+        m_session->watch(document());   // (what local API clients that subscribed hear about)
     m_animPanel->setDocument(document());
     if (m_pluginHost)
         m_pluginHost->setDocument(document());
@@ -1359,10 +1370,16 @@ void MainWindow::updateActions()
     m_actions["crop"]->setEnabled(sel);
     m_actions["deselect"]->setEnabled(sel);
     m_actions["zoomsel"]->setEnabled(sel);
-    m_actions["undo"]->setEnabled(has && d->canUndo());
-    m_actions["redo"]->setEnabled(has && d->canRedo());
-    m_actions["histfirst"]->setEnabled(has && d->canUndo());
-    m_actions["histlast"]->setEnabled(has && d->canRedo());
+    bool canUndo = has && d->canUndo(), canRedo = has && d->canRedo();
+    if (has && isSharedGuest(d)) {   // (the host's history)
+        const int i = m_session->historyIndex(), n = int(m_session->history().size());
+        canUndo = i > 0;
+        canRedo = i + 1 < n;
+    }
+    m_actions["undo"]->setEnabled(canUndo);
+    m_actions["redo"]->setEnabled(canRedo);
+    m_actions["histfirst"]->setEnabled(canUndo);
+    m_actions["histlast"]->setEnabled(canRedo);
     m_actions["layerdelete"]->setEnabled(has && d->layerCount() > 1);
     m_actions["layermerge"]->setEnabled(has && d->activeIndex() > 0);
     m_actions["exportsel"]->setEnabled(has);
@@ -1920,6 +1937,18 @@ bool MainWindow::closeDocument(int index)
     Document *d = m_docs[index];
     if (index == m_current)
         commitTool();
+    if (m_session && m_session->mode() != Session::Off && m_session->document() == d) {
+        setCurrentDocument(index);
+        const bool hosting = m_session->mode() == Session::Hosting;
+        auto r = QMessageBox::question(this, tr("Shared Image"),
+                                       hosting ? tr("\"%1\" is shared in a session you host. Closing it ends the session for everyone.")
+                                                     .arg(d->displayName())
+                                               : tr("Closing \"%1\" leaves the session.").arg(d->displayName()),
+                                       QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok);
+        if (r != QMessageBox::Ok)
+            return false;
+        m_session->leave();
+    }
     if (d->isDirty()) {
         setCurrentDocument(index);
         auto r = QMessageBox::warning(this, tr("Unsaved Changes"),
@@ -2024,14 +2053,20 @@ void MainWindow::editUndo()
 {
     if (!document()) return;
     prepareHistoryNavigation();
-    document()->undo();
+    if (isSharedGuest(document()))
+        m_session->requestHistory(false);   // (the shared image's history is the host's: it undoes)
+    else
+        document()->undo();
 }
 
 void MainWindow::editRedo()
 {
     if (!document()) return;
     prepareHistoryNavigation();
-    document()->redo();
+    if (isSharedGuest(document()))
+        m_session->requestHistory(true);
+    else
+        document()->redo();
 }
 
 QImage MainWindow::selectionImage(const QImage &src) const
@@ -2739,7 +2774,7 @@ void MainWindow::showAbout()
                           "<p>Layered documents are saved as OpenRaster (.ora), an open format "
                           "shared with GIMP, Krita and MyPaint.</p>"
                           "<p>Copyright &copy; 2026 David Eichendorf.</p>"
-                          "<p>Chroma is free software, licensed under the GNU General Public License "
+                          "<p>Chroma is free software, licensed under the GNU Affero General Public License "
                           "version 3 or later.</p>"
                           "<p>Built with Qt %1.</p>").arg(qVersion()));
 }

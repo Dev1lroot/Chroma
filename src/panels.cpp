@@ -1,4 +1,5 @@
 #include "panels.h"
+#include "session.h"
 #include "mainwindow.h"
 #include "document.h"
 #include "tools.h"
@@ -286,6 +287,70 @@ static QToolBar *panelToolbar(QWidget *parent, const QList<QAction *> &actions)
     return tb;
 }
 
+namespace {
+
+constexpr int kAuthorRole = Qt::UserRole + 1;
+constexpr int kUndoneRole = Qt::UserRole + 2;
+
+// One colour a name, the same in every Chroma of a session.
+QColor authorColor(const QString &name)
+{
+    static const QColor c[] = {QColor(200, 60, 60), QColor(40, 120, 210), QColor(210, 130, 10), QColor(130, 70, 200),
+                               QColor(30, 150, 100), QColor(200, 70, 150), QColor(90, 120, 140)};
+    uint h = 0;
+    for (QChar ch : name)
+        h = h * 31 + ch.unicode();
+    return c[h % 7];
+}
+
+// The step's name on the left, who made it on the right (a tag in their colour).
+class StepDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override
+    {
+        const QString author = idx.data(kAuthorRole).toString();
+        if (author.isEmpty()) {
+            QStyledItemDelegate::paint(p, opt, idx);
+            return;
+        }
+        QStyleOptionViewItem o = opt;
+        initStyleOption(&o, idx);
+        QFont small = o.font;
+        small.setPointSizeF(small.pointSizeF() * 0.85);
+        const QFontMetrics fm(small);
+        const QString shown = fm.elidedText(author, Qt::ElideRight, std::max(30, opt.rect.width() / 3));
+        const int tagW = fm.horizontalAdvance(shown) + 10;
+        // the row's background across the whole width, then the name in what is left
+        QStyleOptionViewItem bg = o;
+        bg.text.clear();
+        bg.icon = QIcon();
+        QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &bg, p, opt.widget);
+        o.rect.setRight(o.rect.right() - tagW - 4);
+        o.state &= ~(QStyle::State_HasFocus | QStyle::State_MouseOver);
+        o.backgroundBrush = Qt::NoBrush;
+        style->drawControl(QStyle::CE_ItemViewItem, &o, p, opt.widget);
+        const bool undone = idx.data(kUndoneRole).toBool();
+        QColor col = authorColor(author);
+        if (undone)
+            col.setAlpha(110);
+        const QRect tag(opt.rect.right() - tagW - 2, opt.rect.top() + 2, tagW, opt.rect.height() - 4);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(Qt::NoPen);
+        p->setBrush(col);
+        p->drawRoundedRect(tag, 4, 4);
+        p->setFont(small);
+        p->setPen(undone ? QColor(255, 255, 255, 170) : QColor(Qt::white));
+        p->drawText(tag, Qt::AlignCenter, shown);
+        p->restore();
+    }
+};
+
+} // namespace
+
 HistoryPanel::HistoryPanel(MainWindow *main, QAction *first, QAction *undo, QAction *redo, QAction *last)
     : QWidget(main), m_main(main)
 {
@@ -297,13 +362,13 @@ HistoryPanel::HistoryPanel(MainWindow *main, QAction *first, QAction *undo, QAct
     m_list->setObjectName("historyList");
     m_list->setFocusPolicy(Qt::NoFocus);
     m_list->setUniformItemSizes(true);
+    m_list->setItemDelegate(new StepDelegate(m_list));
     v->addWidget(m_list, 1);
     v->addWidget(panelToolbar(this, {first, undo, redo, last}));
     connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
         if (m_updating || !m_doc || row < 0)
             return;
-        m_main->prepareHistoryNavigation();
-        m_doc->jumpTo(row);
+        m_main->historyJump(row);
     });
 }
 
@@ -317,18 +382,48 @@ void HistoryPanel::setDocument(Document *doc)
     rebuild();
 }
 
+void HistoryPanel::setSession(Session *session)
+{
+    m_session = session;
+    connect(session, &Session::historyChanged, this, &HistoryPanel::rebuild);
+    connect(session, &Session::modeChanged, this, &HistoryPanel::rebuild);
+    rebuild();
+}
+
 void HistoryPanel::rebuild()
 {
     m_updating = true;
     m_list->clear();
     if (m_doc) {
-        const auto &h = m_doc->history();
+        struct Row {
+            QString name, author;
+            QIcon icon;
+        };
+        QVector<Row> rows;
         int cur = m_doc->historyIndex();
-        for (int i = 0; i < h.size(); ++i) {
-            auto *it = new QListWidgetItem(h[i].icon, h[i].name);
+        const bool shared = m_session && m_session->mode() != Session::Off && m_session->document() == m_doc;
+        if (shared && m_session->mode() == Session::Joined) {   // the host's history of the shared image
+            for (const Session::Step &s : m_session->history())
+                rows.append({s.name, s.author, Icons::get(s.icon.isEmpty() ? QStringLiteral("collab") : s.icon)});
+            cur = m_session->historyIndex();
+        } else {
+            for (const HistoryItem &h : m_doc->history())
+                rows.append({h.name, h.author, h.icon});
+        }
+        // who made each step, when that is more than one person (or the image is shared)
+        bool authors = shared;
+        for (const Row &r : rows)
+            authors = authors || (!rows.isEmpty() && r.author != rows.first().author);
+        for (int i = 0; i < rows.size(); ++i) {
+            auto *it = new QListWidgetItem(rows[i].icon, rows[i].name);
+            if (authors && !rows[i].author.isEmpty()) {
+                it->setData(kAuthorRole, rows[i].author);
+                it->setToolTip(tr("%1, by %2").arg(rows[i].name, rows[i].author));
+            }
             if (i > cur) {
                 it->setForeground(QColor(150, 150, 150));
-                it->setIcon(QIcon(h[i].icon.pixmap(16, QIcon::Disabled)));
+                it->setIcon(QIcon(rows[i].icon.pixmap(16, QIcon::Disabled)));
+                it->setData(kUndoneRole, true);
             }
             m_list->addItem(it);
         }

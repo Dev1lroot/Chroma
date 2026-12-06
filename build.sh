@@ -38,6 +38,7 @@ fi
 cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE="$TYPE" -DCMAKE_INSTALL_PREFIX="$PREFIX"
 cmake --build "$BUILD_DIR" -j"$(nproc)"
 if [ "$TEST" = 1 ]; then
+  QT_QPA_PLATFORM=offscreen "./$BUILD_DIR/chroma_api_tests"
   QT_QPA_PLATFORM=offscreen "./$BUILD_DIR/chroma_selftest"
 fi
 if [ "$INSTALL" = 1 ]; then cmake --install "$BUILD_DIR"; fi

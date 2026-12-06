@@ -48,6 +48,7 @@ public:
     QRectF visibleImageRect() const;
     QPointF mouseImagePos() const { return m_mouseImage; }
     bool mouseInside() const { return m_mouseInside; }
+    bool toolDragging() const { return m_toolDrag; }   // a tool is in the middle of a mouse drag
 
     void setShowGrid(bool on);
     bool showGrid() const { return m_grid; }

@@ -740,6 +740,29 @@ void drawIcon(QPainter &p, const QString &n)
         p.restore();
     } else if (n == "layers") {
         layerStack(p, QPointF(2, 3), QColor(80, 140, 230));
+    } else if (n == "collab") {
+        // two people, side by side
+        p.setPen(QPen(QColor(30, 60, 110), 0.9));
+        p.setBrush(QColor(120, 170, 235));
+        p.drawEllipse(QRectF(9, 2.5, 5, 5));
+        p.drawChord(QRectF(7, 8.5, 9, 11), 0, 180 * 16);
+        p.setPen(QPen(QColor(110, 50, 20), 0.9));
+        p.setBrush(QColor(245, 165, 80));
+        p.drawEllipse(QRectF(2.5, 4, 5, 5));
+        p.drawChord(QRectF(0.5, 10, 9, 11), 0, 180 * 16);
+    } else if (n == "chat") {
+        p.setPen(QPen(QColor(40, 60, 100), 1));
+        p.setBrush(Qt::white);
+        QPainterPath b;
+        b.addRoundedRect(QRectF(1.5, 2.5, 13, 9), 2.5, 2.5);
+        QPainterPath tail;
+        tail.moveTo(4, 11);
+        tail.lineTo(3.5, 14.5);
+        tail.lineTo(8, 11);
+        p.drawPath(b.united(tail));
+        p.setPen(QPen(QColor(40, 60, 100), 1.2, Qt::SolidLine, Qt::RoundCap));
+        for (double x : {5.0, 8.0, 11.0})
+            p.drawPoint(QPointF(x, 7));
     } else if (n == "history") {
         p.setPen(QPen(QColor(40, 50, 80), 1.2));
         p.setBrush(Qt::white);
@@ -1170,6 +1193,7 @@ public:
     explicit ThemedIconEngine(QString name) : m_name(std::move(name)) {}
     QIconEngine *clone() const override { return new ThemedIconEngine(m_name); }
     QString key() const override { return QStringLiteral("chroma-themed"); }
+    QString iconName() override { return m_name; }   // (QIcon::name(): a LAN session sends the name, not the picture)
     QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
     {
         return scaledPixmap(size, mode, state, 1.0);

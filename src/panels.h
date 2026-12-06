@@ -13,6 +13,7 @@ class QVBoxLayout;
 class QAction;
 class MainWindow;
 class Document;
+class Session;
 
 // A small floating tool window living inside the workspace, mimicking the classic
 // translucent palette windows: dark frame, light caption, red close button.
@@ -83,17 +84,23 @@ public:
     using QListWidget::QListWidget;
 };
 
+// Every step of the image's history, oldest first; the ones after the current step (undone) are greyed, and a click
+// goes back or forward to a step. When steps come from more than one person (a LAN session, an API client), each
+// shows who made it. For a session guest it lists the host's history of the shared image.
 class HistoryPanel : public QWidget
 {
     Q_OBJECT
 public:
     HistoryPanel(MainWindow *main, QAction *first, QAction *undo, QAction *redo, QAction *last);
     void setDocument(Document *doc);
+    void setSession(Session *session);
+    HistoryList *list() const { return m_list; }
 
 private:
     void rebuild();
     MainWindow *m_main;
     QPointer<Document> m_doc;
+    QPointer<Session> m_session;
     HistoryList *m_list;
     bool m_updating = false;
 };

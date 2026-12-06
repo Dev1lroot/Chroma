@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Chroma - the running log: what the program says (qDebug .. qCritical, with the
 // time), what the user does (tools, undo steps, files) and, when it crashes, the
 // signal and a backtrace. One file a run in <app data>/logs (the last 10 kept),
