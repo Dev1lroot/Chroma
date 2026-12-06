@@ -740,6 +740,241 @@ int main(int argc, char **argv)
               "Drop Shadow + selection: shadow reaches past the selection edge and sits under translucent strokes");
     }
 
+    for (const EffectDef &def : effectRegistry()) {
+        if (def.name != "Glass")
+            continue;
+        // white disc on transparency -> translucent tinted glass with a highlight, nothing outside the shape
+        QImage src(120, 120, QImage::Format_ARGB32);
+        src.fill(qRgba(0, 0, 0, 0));
+        {
+            QPainter pt(&src);
+            pt.setRenderHint(QPainter::Antialiasing);
+            pt.setPen(Qt::NoPen);
+            pt.setBrush(Qt::white);
+            pt.drawEllipse(QPointF(60, 60), 50, 50);
+        }
+        QVariantMap p;
+        for (const EffectParam &ep : def.params)
+            p[ep.key] = ep.def;
+        QImage dst = src.copy();
+        def.apply(src, dst, src.rect(), p);
+        const QRgb mid = dst.pixel(60, 60), out = dst.pixel(3, 3);
+        CHECK(qAlpha(out) == 0, "Glass: transparent pixels stay transparent");
+        CHECK(qAlpha(mid) > 20 && qAlpha(mid) < 230 && qBlue(mid) > qRed(mid) + 40, "Glass: alone on transparency it is translucent aqua");
+        int hot = 0;
+        for (int y = 0; y < 120; ++y)
+            for (int x = 0; x < 120; ++x)
+                hot = std::max(hot, qGray(dst.pixel(x, y)));
+        CHECK(hot > 230, "Glass: has a specular highlight");
+        // refraction: over a striped background a water drop bends the stripes, with refraction 0 it does not
+        QImage below(120, 120, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < 120; ++y)
+            for (int x = 0; x < 120; ++x)
+                below.setPixel(x, y, (x / 8) % 2 ? qRgba(255, 255, 255, 255) : qRgba(0, 0, 0, 255));
+        p["_below"] = below;
+        p["shape"] = 1;
+        p["tint"] = 0;
+        QImage bent = src.copy(), straight = src.copy();
+        def.apply(src, bent, src.rect(), p);
+        p["refraction"] = 0;
+        def.apply(src, straight, src.rect(), p);
+        int diff = 0;
+        for (int x = 20; x < 100; ++x)
+            diff += std::abs(qGray(bent.pixel(x, 60)) - qGray(straight.pixel(x, 60))) > 60;
+        CHECK(diff > 10 && qAlpha(bent.pixel(60, 60)) == 255, "Glass: water drop refracts the layers below");
+    }
+
+    for (const EffectDef &def : effectRegistry()) {
+        if (def.name != "Remove Background")
+            continue;
+        CHECK(def.adjustment && def.selectionIsSource, "Remove Background: an adjustment that takes the selection as a hint");
+        // a shaded orange subject (head + shoulders cut by the bottom edge) on a noisy, textured blue-grey backdrop
+        const int S = 240;
+        QImage truth(S, S, QImage::Format_Grayscale8);
+        truth.fill(0);
+        {
+            QPainter pt(&truth);
+            pt.setRenderHint(QPainter::Antialiasing);
+            pt.setPen(Qt::NoPen);
+            pt.setBrush(Qt::white);
+            pt.drawEllipse(QPointF(120, 85), 42, 48);
+            pt.drawRoundedRect(QRectF(55, 150, 130, 120), 40, 40);
+        }
+        QImage src(S, S, QImage::Format_ARGB32);
+        quint32 rnd = 12345;
+        auto noise = [&rnd] { rnd = rnd * 1664525u + 1013904223u; return int(rnd >> 27) - 16; };
+        for (int y = 0; y < S; ++y)
+            for (int x = 0; x < S; ++x) {
+                const int crack = ((x * 7 + y * 3) % 41 < 2 || (x * 2 - y * 5 + 400) % 53 < 2) ? -35 : 0;
+                const int bgR = 70 + x / 8 + crack + noise(), bgG = 90 + y / 10 + crack + noise(), bgB = 120 + crack + noise();
+                const int fgR = 235 - y / 6 + noise() / 2, fgG = 150 - y / 5 + noise() / 2, fgB = 60 + noise() / 2;
+                const double a = truth.pixelColor(x, y).red() / 255.0;
+                src.setPixel(x, y, qRgb(std::clamp(int(fgR * a + bgR * (1 - a)), 0, 255), std::clamp(int(fgG * a + bgG * (1 - a)), 0, 255),
+                                        std::clamp(int(fgB * a + bgB * (1 - a)), 0, 255)));
+            }
+        QVariantMap p;
+        for (const EffectParam &ep : def.params)
+            p[ep.key] = ep.def;
+        p = finalEffectValues(def, p);
+        CHECK(p["view"].toInt() == 2, "Remove Background: the preview mode is applied as the cut-out");
+        auto run = [&](const QVariantMap &pp) {
+            QImage dst = src.copy();
+            def.apply(src, dst, src.rect(), pp);
+            return dst;
+        };
+        auto score = [&](const QImage &dst, int &kept) {
+            int agree = 0, total = 0;
+            kept = 0;
+            for (int y = 0; y < S; ++y)
+                for (int x = 0; x < S; ++x) {
+                    const int t = truth.pixelColor(x, y).red(), a = qAlpha(dst.pixel(x, y));
+                    kept += a >= 128;
+                    if (t > 20 && t < 235)
+                        continue; // the true edge itself may go either way
+                    ++total;
+                    agree += (t >= 128) == (a >= 128);
+                }
+            return double(agree) / total;
+        };
+        int keptMid = 0, keptLo = 0, keptHi = 0;
+        const QImage out = run(p);
+        const double acc = score(out, keptMid);
+        CHECK(acc > 0.985, "Remove Background: subject kept, textured background removed (>98.5% of pixels right)");
+        CHECK(qAlpha(out.pixel(120, 230)) == 255 && qAlpha(out.pixel(5, 5)) == 0 && qAlpha(out.pixel(230, 120)) == 0,
+              "Remove Background: the body cut by the bottom edge is kept, the corners are clear");
+        CHECK(out.pixel(120, 85) == src.pixel(120, 85), "Remove Background: kept pixels keep their color");
+        // soft edge: partial alpha along the outline; decontamination pulls those pixels back to the subject's orange
+        // instead of leaving them half blue-grey (the fringe a cut-out shows on a new background)
+        auto edgeBlue = [&](const QImage &img, int &soft) {
+            double blue = 0;
+            soft = 0;
+            for (int y = 0; y < S; ++y)
+                for (int x = 0; x < S; ++x) {
+                    const QRgb c = img.pixel(x, y);
+                    if (qAlpha(c) > 10 && qAlpha(c) < 245)
+                        ++soft, blue += qBlue(c);
+                }
+            return soft ? blue / soft : 0.0;
+        };
+        QVariantMap raw = p;
+        raw["decontaminate"] = false;
+        int soft = 0, softRaw = 0;
+        const double blueClean = edgeBlue(out, soft), blueRaw = edgeBlue(run(raw), softRaw);
+        CHECK(soft > 100 && blueClean < blueRaw - 10 && blueClean < 85, "Remove Background: antialiased edge without background color bleeding");
+        QVariantMap lo = p, hi = p;
+        lo["threshold"] = 15;
+        hi["threshold"] = 85;
+        score(run(lo), keptLo);
+        score(run(hi), keptHi);
+        CHECK(keptLo >= keptMid && keptMid >= keptHi && keptLo > keptHi, "Remove Background: a higher threshold removes more");
+        // preview modes: the mask is opaque grey levels, the overlay keeps the subject untouched
+        QVariantMap pm = p;
+        pm["view"] = 1;
+        const QImage mask = run(pm);
+        CHECK(qAlpha(mask.pixel(5, 5)) == 255 && qGray(mask.pixel(5, 5)) == 0 && qGray(mask.pixel(120, 85)) == 255,
+              "Remove Background: mask preview (white = kept)");
+        pm["view"] = 0;
+        const QImage ov = run(pm);
+        CHECK(ov.pixel(120, 85) == src.pixel(120, 85) && qAlpha(ov.pixel(5, 5)) == 255 && qBlue(ov.pixel(5, 5)) > qRed(ov.pixel(5, 5)) + 60,
+              "Remove Background: overlay preview tints only what will be removed");
+        // selection hint: a second subject outside the selection is removed with the background
+        QImage two = src.copy();
+        {
+            QPainter pt(&two);
+            pt.setPen(Qt::NoPen);
+            pt.setBrush(QColor(225, 130, 60));
+            pt.drawEllipse(QPointF(25, 40), 14, 14);
+        }
+        QImage sel(S, S, QImage::Format_Alpha8);
+        sel.fill(0);
+        {
+            QPainter pt(&sel);
+            pt.fillRect(QRect(45, 25, 150, 215), Qt::black);
+        }
+        QVariantMap ps = p;
+        ps["_selection"] = sel;
+        QImage cut = two.copy();
+        def.apply(two, cut, two.rect(), ps);
+        QImage noSel = two.copy();
+        def.apply(two, noSel, two.rect(), p);
+        CHECK(qAlpha(noSel.pixel(25, 40)) == 255 && qAlpha(cut.pixel(25, 40)) == 0 && qAlpha(cut.pixel(120, 85)) == 255,
+              "Remove Background: outside the selection is background");
+
+        // background anchors
+        auto withAnchors = [&](QVariantMap pp, const QImage &img, const QVariantList &pts) {
+            pp["anchors"] = QVariantMap{{"size", img.size()}, {"points", pts}};
+            QImage d = img.copy();
+            def.apply(img, d, img.rect(), pp);
+            return d;
+        };
+        // a shadowed pocket of backdrop enclosed by an orange ring: kept as a "hole" until an anchor marks it
+        const int R = 300;
+        QImage ring(R, R, QImage::Format_ARGB32), glow(R, R, QImage::Format_ARGB32);
+        for (int y = 0; y < R; ++y)
+            for (int x = 0; x < R; ++x) {
+                const double r = std::hypot(x - 150.0, y - 150.0);
+                QRgb c = qRgb(110 + noise() / 2, 140 + noise() / 2, 170 + noise() / 2);
+                if (r < 45)
+                    c = qRgb(40 + noise() / 2, 55 + noise() / 2, 75 + noise() / 2);
+                else if (r < 95)
+                    c = qRgb(230 + noise() / 2, 140 + noise() / 2, 50 + noise() / 2);
+                ring.setPixel(x, y, c);
+                // dark backdrop with a bright glow next to the subject, which the image border never shows
+                const double g = std::exp(-((x - 90.0) * (x - 90.0) + (y - 150.0) * (y - 150.0)) / (2 * 55.0 * 55.0));
+                QRgb gc = qRgb(std::clamp(int(25 + 170 * g) + noise() / 2, 0, 255), std::clamp(int(35 + 190 * g) + noise() / 2, 0, 255),
+                               std::clamp(int(60 + 170 * g) + noise() / 2, 0, 255));
+                if (std::hypot(x - 190.0, y - 150.0) < 60)
+                    gc = qRgb(230 + noise() / 2, 140 + noise() / 2, 50 + noise() / 2);
+                glow.setPixel(x, y, gc);
+            }
+        const QImage ring0 = withAnchors(p, ring, {}), ring1 = withAnchors(p, ring, {QPointF(150, 150)});
+        CHECK(qAlpha(ring0.pixel(150, 150)) == 255 && qAlpha(ring1.pixel(150, 150)) == 0 && qAlpha(ring1.pixel(130, 140)) == 0 &&
+                  qAlpha(ring1.pixel(150, 80)) == 255,
+              "Remove Background: an anchor removes a pocket of background the subject encloses");
+        auto keptIn = [](const QImage &img, QRect r) {
+            int k = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y)
+                for (int x = r.left(); x <= r.right(); ++x)
+                    k += qAlpha(img.pixel(x, y)) >= 128;
+            return 100.0 * k / (r.width() * r.height());
+        };
+        const QImage glow0 = withAnchors(p, glow, {}), glow1 = withAnchors(p, glow, {QPointF(80, 150), QPointF(90, 100), QPointF(100, 210)});
+        const QRect halo(40, 100, 80, 100), body(160, 120, 50, 60);
+        CHECK(keptIn(glow0, halo) > 80 && keptIn(glow1, halo) < 2 && keptIn(glow1, body) == 100,
+              "Remove Background: anchors teach a background glow the border never showed, the subject stays");
+        QVariantMap stale = p;
+        stale["anchors"] = QVariantMap{{"size", QSize(10, 10)}, {"points", QVariantList{QPointF(150, 150)}}};
+        QImage staleOut = ring.copy();
+        def.apply(ring, staleOut, ring.rect(), stale);
+        CHECK(qAlpha(staleOut.pixel(150, 150)) == 255, "Remove Background: anchors placed on an image of another size are ignored");
+
+        // the anchor map: click adds, drag moves, right-click removes, points are in image pixels
+        AnchorMap map;
+        map.resize(400, 200);
+        map.setImage(QImage(200, 100, QImage::Format_ARGB32_Premultiplied));
+        int changes = 0;
+        QObject::connect(&map, &AnchorMap::changed, [&changes] { ++changes; });
+        auto send = [&map](QEvent::Type t, QPointF at, Qt::MouseButton b, Qt::MouseButtons bs) {
+            QMouseEvent e(t, at, map.mapToGlobal(at), b, bs, Qt::NoModifier);
+            QApplication::sendEvent(&map, &e);
+        };
+        auto points = [&map] { return map.value().toMap().value("points").toList(); };
+        send(QEvent::MouseButtonPress, QPointF(200, 100), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, QPointF(200, 100), Qt::LeftButton, Qt::NoButton);
+        CHECK(points().size() == 1 && (points()[0].toPointF() - QPointF(100, 50)).manhattanLength() < 1.5 && changes == 1,
+              "Anchor map: a click places an anchor at that image pixel");
+        send(QEvent::MouseButtonPress, QPointF(201, 101), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, QPointF(260, 120), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, QPointF(260, 120), Qt::LeftButton, Qt::NoButton);
+        CHECK(points().size() == 1 && (points()[0].toPointF() - QPointF(130, 60)).manhattanLength() < 2.5 && changes == 2,
+              "Anchor map: dragging an anchor moves it");
+        send(QEvent::MouseButtonPress, QPointF(262, 118), Qt::RightButton, Qt::RightButton);
+        send(QEvent::MouseButtonRelease, QPointF(262, 118), Qt::RightButton, Qt::NoButton);
+        CHECK(points().isEmpty() && changes == 3, "Anchor map: right-click removes an anchor");
+        map.setValue(QVariantMap{{"size", QSize(50, 50)}, {"points", QVariantList{QPointF(1, 1)}}});
+        CHECK(points().isEmpty(), "Anchor map: points saved for another image size are dropped");
+    }
+
     {
         // line-art effects: ink coverage must follow the tone of the source
         QImage src(320, 200, QImage::Format_ARGB32);

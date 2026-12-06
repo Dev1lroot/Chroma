@@ -954,6 +954,21 @@ void drawIcon(QPainter &p, const QString &n)
         p.setPen(QPen(QColor(60, 60, 60), 0.8));
         p.setBrush(g);
         p.drawRect(QRectF(1.5, 2.5, 13, 11));
+    } else if (n == "removebg") {
+        // a head-and-shoulders subject kept over a background that turned to transparency
+        p.drawPixmap(QRect(2, 2, 12, 12), Icons::checkerboard(2));
+        p.setPen(QPen(QColor(60, 60, 60), 0.8));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(QRectF(1.5, 1.5, 13, 13));
+        QPainterPath body;
+        body.addEllipse(QPointF(8, 6.2), 2.6, 2.8);
+        body.moveTo(2.5, 14.5);
+        body.cubicTo(2.8, 10.2, 5.2, 9.4, 8, 9.4);
+        body.cubicTo(10.8, 9.4, 13.2, 10.2, 13.5, 14.5);
+        body.closeSubpath();
+        p.setPen(QPen(QColor(20, 60, 140), 0.8));
+        p.setBrush(QColor(60, 130, 230));
+        p.drawPath(body);
     } else if (n == "sepia") {
         QLinearGradient g(0, 0, 16, 0);
         g.setColorAt(0, QColor(60, 40, 20));

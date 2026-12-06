@@ -2608,7 +2608,7 @@ void MainWindow::runEffectDef(const EffectDef &def, bool repeat)
         values["_primary"] = m_colors.primary;
         values["_secondary"] = m_colors.secondary;
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        runEffect(d, def, values, d->activeImage());
+        runEffect(d, def, finalEffectValues(def, values), d->activeImage());
         QApplication::restoreOverrideCursor();
     }
     m_effectValues[def.name] = values;

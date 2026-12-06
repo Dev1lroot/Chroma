@@ -3,6 +3,8 @@
 #include "mainwindow.h"
 #include "settings.h"
 #include "parallel.h"
+#include "bgremove.h"
+#include "icons.h"
 #include <cstring>
 
 #include <QPainter>
@@ -23,12 +25,15 @@
 #include <QPushButton>
 #include <QGroupBox>
 #include <QDial>
+#include <QWheelEvent>
 #include <QRandomGenerator>
 #include <thread>
 #include <mutex>
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <numeric>
+#include <functional>
 
 // ============================================================ helpers
 
@@ -902,6 +907,25 @@ static void fxOutline(const QImage &s, QImage &d, const QRect &r, const QVariant
 
 // Drop shadow: the layer's alpha, shifted by (offsetX, offsetY), widened by `spread`, softened by `size`,
 // tinted and placed underneath the layer's own pixels.
+// ---------------------------------------------------------------- Remove Background
+// Automatic subject / background separation (see bgremove.cpp). A selection, if any, is a hint: everything outside
+// it is background and the subject is searched inside it. "view" previews the threshold; the dialog applies Result.
+static void fxRemoveBackground(const QImage &s, QImage &d, const QRect &, const QVariantMap &p)
+{
+    BgRemoveOptions o;
+    o.threshold = p.value("threshold", 50).toDouble();
+    o.softness = p.value("softness", 2).toInt();
+    o.specks = p.value("specks", 2).toInt();
+    o.decontaminate = p.value("decontaminate", true).toBool();
+    o.edges = p.value("edges", 0).toInt();
+    o.view = p.value("view", int(BgRemoveOptions::Result)).toInt();
+    const QVariantMap anchors = p.value("anchors").toMap();
+    if (anchors.value("size").toSize() == s.size())
+        for (const QVariant &v : anchors.value("points").toList())
+            o.anchors << v.toPointF();
+    removeBackground(s, d, p.value("_selection").value<QImage>(), o);
+}
+
 static void fxDropShadow(const QImage &s, QImage &d, const QRect &r, const QVariantMap &p)
 {
     const int w = s.width(), h = s.height();
@@ -953,6 +977,365 @@ static void fxDropShadow(const QImage &s, QImage &d, const QRect &r, const QVari
             return qRgba(0, 0, 0, 0);
         auto ch = [&](int f, int c) { return clamp255((f * fa + c * sa * (1 - fa)) / oa); };
         return qRgba(ch(qRed(px), col.red()), ch(qGreen(px), col.green()), ch(qBlue(px), col.blue()), clamp255(oa * 255));
+    });
+}
+
+// ---------------------------------------------------------------- Glass
+// Treats the layer's alpha as the outline of a clear solid (rounded-edge glass or a water-drop dome),
+// builds its thickness from a Euclidean distance field and shades it physically: refraction of the
+// layers below (with slight dispersion), absorption, total-internal-reflection edges, Fresnel
+// reflection of a studio environment, a sharp + soft highlight and caustics on the far side.
+
+// squared 1D distance transform (Felzenszwalb & Huttenlocher)
+static void edt1d(const double *f, double *d, int n, std::vector<int> &v, std::vector<double> &z)
+{
+    const double INF = 1e20;
+    int k = 0;
+    v[0] = 0;
+    z[0] = -INF;
+    z[1] = INF;
+    for (int q = 1; q < n; ++q) {
+        double s = ((f[q] + double(q) * q) - (f[v[k]] + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
+        while (s <= z[k]) {
+            --k;
+            s = ((f[q] + double(q) * q) - (f[v[k]] + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
+        }
+        ++k;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = INF;
+    }
+    k = 0;
+    for (int q = 0; q < n; ++q) {
+        while (z[k + 1] < q)
+            ++k;
+        d[q] = double(q - v[k]) * (q - v[k]) + f[v[k]];
+    }
+}
+
+// distance (px) from every inside pixel to the nearest transparent one, antialiased edges included
+static std::vector<float> insideDistance(const QImage &s)
+{
+    const int w = s.width(), h = s.height();
+    std::vector<double> g(size_t(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const QRgb *row = reinterpret_cast<const QRgb *>(s.constScanLine(y));
+        for (int x = 0; x < w; ++x)
+            g[size_t(y) * w + x] = qAlpha(row[x]) >= 128 ? 1e20 : 0.0;
+    }
+    parallelRows(0, w - 1, [&](int x) {
+        std::vector<double> f(h), d(h), z(h + 1);
+        std::vector<int> v(h);
+        for (int y = 0; y < h; ++y) f[y] = g[size_t(y) * w + x];
+        edt1d(f.data(), d.data(), h, v, z);
+        for (int y = 0; y < h; ++y) g[size_t(y) * w + x] = d[y];
+    });
+    std::vector<float> out(size_t(w) * h);
+    parallelRows(0, h - 1, [&](int y) {
+        std::vector<double> d(w), z(w + 1);
+        std::vector<int> v(w);
+        edt1d(&g[size_t(y) * w], d.data(), w, v, z);
+        const QRgb *row = reinterpret_cast<const QRgb *>(s.constScanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const double a = qAlpha(row[x]) / 255.0;
+            out[size_t(y) * w + x] = a >= 0.5 ? float(std::min(1e6, std::sqrt(d[x])) - 1.0 + a) : float(a);
+        }
+    });
+    return out;
+}
+
+// separable 3-pass box blur of a float field (~gaussian)
+static void blurField(std::vector<float> &f, int w, int h, int radius)
+{
+    if (radius <= 0)
+        return;
+    const int r = std::max(1, radius / 2);
+    std::vector<float> tmp(f.size());
+    for (int pass = 0; pass < 3; ++pass) {
+        parallelRows(0, h - 1, [&](int y) {
+            const float *s = &f[size_t(y) * w];
+            float *o = &tmp[size_t(y) * w];
+            double acc = 0;
+            for (int k = -r; k <= r; ++k) acc += s[std::clamp(k, 0, w - 1)];
+            for (int x = 0; x < w; ++x) {
+                o[x] = float(acc / (2 * r + 1));
+                acc += s[std::min(w - 1, x + r + 1)] - s[std::max(0, x - r)];
+            }
+        });
+        parallelRows(0, w - 1, [&](int x) {
+            double acc = 0;
+            for (int k = -r; k <= r; ++k) acc += tmp[size_t(std::clamp(k, 0, h - 1)) * w + x];
+            for (int y = 0; y < h; ++y) {
+                f[size_t(y) * w + x] = float(acc / (2 * r + 1));
+                acc += tmp[size_t(std::min(h - 1, y + r + 1)) * w + x] - tmp[size_t(std::max(0, y - r)) * w + x];
+            }
+        });
+    }
+}
+
+static void fxGlass(const QImage &s, QImage &d, const QRect &r, const QVariantMap &p)
+{
+    const int w = s.width(), h = s.height();
+    const bool dome = p["shape"].toInt() == 1;
+    const double bevel = std::max(1, p["bevel"].toInt());
+    const double heightK = p["height"].toDouble() / 100.0;
+    const double body = p["body"].toDouble() / 100.0;
+    const double refr = p["refraction"].toDouble() / 100.0;
+    const double reflAmt = p["reflection"].toDouble() / 100.0;
+    const double specAmt = p["highlight"].toDouble() / 100.0;
+    const double specSize = p["highlightSize"].toDouble() / 100.0;
+    const double causticAmt = p["caustics"].toDouble() / 100.0;
+    const double edgeDark = p["edges"].toDouble() / 100.0;
+    const double glossAmt = p["gloss"].toDouble() / 100.0;
+    const double ang = qDegreesToRadians(p["angle"].toDouble());
+    const int tintMode = p["tint"].toInt();
+    QColor tint;
+    switch (tintMode) {
+    case 0: tint = QColor(255, 255, 255); break;               // clear
+    case 1: tint = QColor(40, 160, 240); break;                // aqua
+    case 2: tint = p["_primary"].value<QColor>(); break;
+    case 3: tint = p["_secondary"].value<QColor>(); break;
+    default: tint = Qt::white; break;
+    }
+    if (!tint.isValid()) tint = Qt::white;
+    const QImage below = p.value("_below").value<QImage>();
+    const bool haveBelow = !below.isNull() && below.size() == s.size();
+
+    // ---- thickness field
+    std::vector<float> dist = insideDistance(s);
+    const QRect area = r.intersected(s.rect());
+    std::vector<int> label(size_t(w) * h, -1);
+    struct Box { int x0, y0, x1, y1; };
+    std::vector<Box> boxes;
+    std::vector<float> maxD;
+    {
+        std::vector<int> stack;
+        for (int y = area.top(); y <= area.bottom(); ++y)
+            for (int x = area.left(); x <= area.right(); ++x) {
+                const size_t i0 = size_t(y) * w + x;
+                if (label[i0] >= 0 || dist[i0] < 0.5f)
+                    continue;
+                const int id = int(boxes.size());
+                Box b{x, y, x, y};
+                float md = 0;
+                stack.assign(1, int(i0));
+                label[i0] = id;
+                while (!stack.empty()) {
+                    const int i = stack.back();
+                    stack.pop_back();
+                    const int cx = i % w, cy = i / w;
+                    md = std::max(md, dist[i]);
+                    b.x0 = std::min(b.x0, cx); b.x1 = std::max(b.x1, cx);
+                    b.y0 = std::min(b.y0, cy); b.y1 = std::max(b.y1, cy);
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int nx = cx + dx, ny = cy + dy;
+                            if ((!dx && !dy) || !area.contains(nx, ny))
+                                continue;
+                            const size_t j = size_t(ny) * w + nx;
+                            if (label[j] < 0 && dist[j] >= 0.5f) {
+                                label[j] = id;
+                                stack.push_back(int(j));
+                            }
+                        }
+                }
+                boxes.push_back(b);
+                maxD.push_back(md);
+            }
+    }
+    // soft edge pixels belong to the nearest labelled neighbour
+    auto shapeOf = [&](int x, int y) {
+        for (int rr = 0; rr <= 2; ++rr)
+            for (int yy = std::max(0, y - rr); yy <= std::min(h - 1, y + rr); ++yy)
+                for (int xx = std::max(0, x - rr); xx <= std::min(w - 1, x + rr); ++xx)
+                    if (int l = label[size_t(yy) * w + xx]; l >= 0)
+                        return l;
+        return -1;
+    };
+    std::vector<int> owner(size_t(w) * h, -1);
+    parallelRows(area.top(), area.bottom(), [&](int y) {
+        for (int x = area.left(); x <= area.right(); ++x)
+            if (dist[size_t(y) * w + x] > 0)
+                owner[size_t(y) * w + x] = shapeOf(x, y);
+    });
+
+    // height: a quarter-circle profile over the bevel (glass) or over the whole shape (drop)
+    // the distance field is exact but terraced per pixel; smooth it before deriving a surface from it
+    std::vector<float> sdist = dist;
+    blurField(sdist, w, h, 4);
+    std::vector<float> height(size_t(w) * h, 0.f), radius(size_t(w) * h, float(bevel));
+    parallelRows(0, h - 1, [&](int y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * w + x;
+            if (dist[i] <= 0) continue;
+            const float dd = std::max(0.05f, sdist[i]);
+            if (dd <= 0) continue;
+            double R = bevel;
+            if (dome && owner[i] >= 0)
+                R = std::max(1.0f, maxD[owner[i]]);
+            radius[i] = float(R);
+            const double t = std::min(1.0, dd / R);
+            height[i] = float(R * std::sqrt(std::max(0.0, 1 - (1 - t) * (1 - t))) * heightK);
+        }
+    });
+    {
+        double rr = bevel;
+        if (dome && !maxD.empty())
+            rr = *std::max_element(maxD.begin(), maxD.end());
+        blurField(height, w, h, std::clamp(int(rr * 0.08), 2, 14));
+    }
+
+    // ---- Aero gloss band (shapes on one line share it)
+    std::vector<Box> grp = boxes;
+    {
+        std::vector<int> parent(boxes.size());
+        std::iota(parent.begin(), parent.end(), 0);
+        std::function<int(int)> root = [&](int i) { return parent[i] == i ? i : parent[i] = root(parent[i]); };
+        if (glossAmt > 0 && boxes.size() <= 3000) {
+            bool merged = true;
+            while (merged) {
+                merged = false;
+                for (size_t i = 0; i < boxes.size(); ++i) {
+                    if (root(int(i)) != int(i)) continue;
+                    for (size_t j = i + 1; j < boxes.size(); ++j) {
+                        if (root(int(j)) != int(j)) continue;
+                        const Box &a = grp[i], &b = grp[j];
+                        const int ov = std::min(a.y1, b.y1) - std::max(a.y0, b.y0) + 1;
+                        const int ha = a.y1 - a.y0 + 1, hb = b.y1 - b.y0 + 1;
+                        const int gap = std::max(a.x0, b.x0) - std::min(a.x1, b.x1);
+                        if (ov >= 0.5 * std::min(ha, hb) && gap <= 0.5 * std::min(ha, hb)) {
+                            parent[j] = int(i);
+                            grp[i] = {std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
+                            merged = true;
+                        }
+                    }
+                }
+            }
+            for (size_t i = 0; i < boxes.size(); ++i)
+                grp[i] = grp[root(int(i))];
+        }
+    }
+    std::vector<float> gloss(size_t(w) * h, 0.f);
+    if (glossAmt > 0) {
+        parallelRows(area.top(), area.bottom(), [&](int y) {
+            for (int x = area.left(); x <= area.right(); ++x) {
+                const size_t i = size_t(y) * w + x;
+                if (owner[i] < 0) continue;
+                const Box &bx = grp[owner[i]];
+                const double t = (y - bx.y0 + 0.5) / double(bx.y1 - bx.y0 + 1);
+                const double u = (x - (bx.x0 + bx.x1) / 2.0) / std::max(1.0, (bx.x1 - bx.x0) / 2.0);
+                const double cut = 0.48 * (1 - 0.15 * u * u);
+                const double inset = std::clamp((dist[i] - 1.5) / 2.0, 0.0, 1.0);
+                if (t < cut)
+                    gloss[i] = float(inset * (0.75 - 0.55 * t / cut));
+            }
+        });
+        blurField(gloss, w, h, 2);
+    }
+
+    // ---- shading
+    const double lx = std::cos(ang), ly = -std::sin(ang), lz = 0.9;
+    const double ln = std::sqrt(lx * lx + ly * ly + lz * lz);
+    const double Lx = lx / ln, Ly = ly / ln, Lz = lz / ln;
+    double Hx = Lx, Hy = Ly, Hz = Lz + 1;
+    const double hn = std::sqrt(Hx * Hx + Hy * Hy + Hz * Hz);
+    Hx /= hn; Hy /= hn; Hz /= hn;
+    const double sharpExp = 60 + (1 - specSize) * 900, softExp = 8 + (1 - specSize) * 40;
+    const double flatSharp = std::pow(Hz, sharpExp), flatSoft = std::pow(Hz, softExp);
+    const double tr = tint.redF(), tg = tint.greenF(), tb = tint.blueF();
+    auto H = [&](int x, int y) { return double(height[size_t(std::clamp(y, 0, h - 1)) * w + std::clamp(x, 0, w - 1)]); };
+    auto sampleBelow = [&](double x, double y) -> QRgb { return haveBelow ? sampleBilinear(below, x + 0.5, y + 0.5) : 0u; };
+    auto smooth = [](double e0, double e1, double v) { v = std::clamp((v - e0) / (e1 - e0), 0.0, 1.0); return v * v * (3 - 2 * v); };
+
+    perPixel(s, d, r, [&](QRgb px, int x, int y) {
+        const double cov = qAlpha(px) / 255.0;
+        if (cov <= 0)
+            return px;
+        const size_t i = size_t(y) * w + x;
+        const double R = radius[i];
+        // surface normal from the height field
+        const double gx = (H(x + 1, y) - H(x - 1, y)) * 0.5, gy = (H(x, y + 1) - H(x, y - 1)) * 0.5;
+        double nx = -gx, ny = -gy, nz = 1;
+        const double nn = std::sqrt(nx * nx + ny * ny + nz * nz);
+        nx /= nn; ny /= nn; nz /= nn;
+        const double thick = std::clamp(H(x, y) / std::max(1.0, R * heightK), 0.0, 1.0);   // 0 at edge .. 1 full
+        const double tilt = 1 - nz;
+
+        double br = tr, bg = tg, bb = tb;
+        if (tintMode == 4) { br = qRed(px) / 255.0; bg = qGreen(px) / 255.0; bb = qBlue(px) / 255.0; }
+
+        // refraction: a convex lens pulls the image toward its centre, each channel a little differently
+        double cr = 0, cg = 0, cb = 0, a = 0;
+        if (haveBelow) {
+            const double k = refr * (dome ? R : bevel) * 1.1;
+            const double disp = 0.06 * refr;
+            const QRgb sr = sampleBelow(x - nx * k * (1 + disp), y - ny * k * (1 + disp));
+            const QRgb sg = sampleBelow(x - nx * k, y - ny * k);
+            const QRgb sb = sampleBelow(x - nx * k * (1 - disp), y - ny * k * (1 - disp));
+            cr = qRed(sr) / 255.0; cg = qGreen(sg) / 255.0; cb = qBlue(sb) / 255.0;
+            a = qAlpha(sg) / 255.0;
+        }
+        // absorption by coloured glass (stronger where thicker) and light lost at steep edges
+        const double absorb = (0.35 + 0.65 * thick) * std::min(1.0, body * 2.5);
+        const double trans = 1 - edgeDark * std::pow(tilt, 0.8) * 0.85;
+        cr *= (1 - (1 - br) * absorb * 0.8) * trans;
+        cg *= (1 - (1 - bg) * absorb * 0.8) * trans;
+        cb *= (1 - (1 - bb) * absorb * 0.8) * trans;
+        // body: the glass's own colour, denser towards the dark edges
+        // over real content the colour comes mostly from absorption; alone on transparency the body must carry it
+        const double bgA = a;
+        const double fill = (tintMode == 0 ? 0.25 : 1.0) * (1 - 0.7 * bgA);
+        const double bodyA = std::clamp(body * fill * (0.55 + 0.45 * thick) + edgeDark * std::pow(tilt, 1.5) * 0.6, 0.0, 1.0);
+        const double dk = 1 - 0.6 * edgeDark * std::pow(tilt, 1.2);
+        cr = br * dk * bodyA + cr * (1 - bodyA);
+        cg = bg * dk * bodyA + cg * (1 - bodyA);
+        cb = bb * dk * bodyA + cb * (1 - bodyA);
+        a = bodyA + a * (1 - bodyA);
+
+        auto over = [&](double r0, double g0, double b0, double k) {
+            k = std::clamp(k, 0.0, 1.0);
+            cr = r0 * k + cr * (1 - k); cg = g0 * k + cg * (1 - k); cb = b0 * k + cb * (1 - k); a = k + a * (1 - k);
+        };
+        auto add = [&](double r0, double g0, double b0, double k) {   // light: brightens, also makes the glass visible
+            k = std::clamp(k, 0.0, 1.0);
+            cr = std::min(1.0, cr + r0 * k); cg = std::min(1.0, cg + g0 * k); cb = std::min(1.0, cb + b0 * k);
+            a = std::min(1.0, a + k * (1 - a));
+            cr = std::min(cr, a); cg = std::min(cg, a); cb = std::min(cb, a);
+        };
+
+        // Fresnel reflection of a studio: bright sky and soft box above, dark floor below
+        const double F = 0.04 + 0.96 * std::pow(tilt, 5);
+        const double Rx = 2 * nz * nx, Ry = 2 * nz * ny, Rz = 2 * nz * nz - 1;
+        const double up = -Ry;
+        double env = 0.06 + 0.9 * smooth(-0.35, 0.55, up);
+        env += 0.8 * std::pow(std::max(0.0, Rx * Lx + Ry * Ly + Rz * Lz), 6);
+        env = std::min(1.0, env);
+        const double reflK = reflAmt * std::clamp(F * 1.6 + 0.04, 0.0, 1.0);
+        over(env * 0.94, env * 0.97, env, reflK);
+
+        // caustic: light focused through the body lands inside the far edge
+        if (causticAmt > 0) {
+            const double nxy = std::sqrt(nx * nx + ny * ny);
+            if (nxy > 1e-4) {
+                const double facing = std::max(0.0, -(nx * Lx + ny * Ly) / (nxy * std::sqrt(Lx * Lx + Ly * Ly) + 1e-9));
+                const double band = std::sin(M_PI * std::clamp(tilt * 2.2, 0.0, 1.0));
+                const double c = causticAmt * std::pow(facing, 2.5) * band * 0.75;
+                add(0.55 + 0.45 * br, 0.55 + 0.45 * bg, 0.55 + 0.45 * bb, c);
+            }
+        }
+        // aero gloss band
+        if (glossAmt > 0)
+            over(1, 1, 1, gloss[i] * glossAmt);
+        // highlights: a hot sharp one and a soft bloom around it
+        const double ndh = std::max(0.0, nx * Hx + ny * Hy + nz * Hz);
+        const double sharp = std::max(0.0, std::pow(ndh, sharpExp) - flatSharp) / (1 - flatSharp);
+        const double soft = std::max(0.0, std::pow(ndh, softExp) - flatSoft) / (1 - flatSoft);
+        add(1, 1, 1, specAmt * (sharp * 1.4 + soft * 0.35));
+
+        cr *= cov; cg *= cov; cb *= cov; a *= cov;
+        if (a <= 1e-4)
+            return qRgba(0, 0, 0, 0);
+        return qRgba(clamp255(cr / a * 255), clamp255(cg / a * 255), clamp255(cb / a * 255), clamp255(a * 255));
     });
 }
 
@@ -1370,6 +1753,24 @@ const QVector<EffectDef> &effectRegistry()
     adj(QO::tr("Posterize"), "posterize", QKeySequence("Ctrl+Shift+P"),
         {P("red", QO::tr("Red"), 2, 64, 16), P("green", QO::tr("Green"), 2, 64, 16), P("blue", QO::tr("Blue"), 2, 64, 16),
          B("linked", QO::tr("Linked"), true)}, fxPosterize);
+    {
+        EffectParam view = C("view", QO::tr("Preview"), {QO::tr("Overlay (removed area tinted blue)"), QO::tr("Mask (white = kept)"),
+                                                         QO::tr("Result")});
+        view.applyAs = int(BgRemoveOptions::Result);
+        EffectParam anchors;
+        anchors.key = "anchors";
+        anchors.label = QO::tr("Background anchors");
+        anchors.type = EffectParam::Points;
+        adj(QO::tr("Remove Background"), "removebg", QKeySequence(),
+            {view, anchors, P("threshold", QO::tr("Threshold (higher removes more)"), 0, 100, 50),
+             P("softness", QO::tr("Edge softness"), 0, 20, 2),
+             P("specks", QO::tr("Drop loose pieces smaller than (% of subject)"), 0, 50, 2),
+             C("edges", QO::tr("Image edges"), {QO::tr("Auto-detect where the subject touches them"), QO::tr("All edges are background"),
+                                                QO::tr("Subject touches the bottom edge")}),
+             B("decontaminate", QO::tr("Remove background color from edges"), true)},
+            fxRemoveBackground);
+        reg.last().selectionIsSource = true;
+    }
     adj(QO::tr("Sepia"), "sepia", QKeySequence("Ctrl+Shift+E"), {}, fxSepia);
 
     fx("Artistic", QO::tr("Ink Sketch"), {P("ink", QO::tr("Ink outline"), 0, 99, 50), P("coloring", QO::tr("Coloring"), 0, 100, 50)}, fxInkSketch);
@@ -1447,6 +1848,16 @@ const QVector<EffectDef> &effectRegistry()
                                            C("color", QO::tr("Color"), {QO::tr("Black"), QO::tr("Primary color"), QO::tr("Secondary color")}),
                                            B("knockout", QO::tr("Shadow only (knock out layer)"), false)}, fxDropShadow);
     reg.last().selectionIsSource = true;
+    fx("Stylize", QO::tr("Glass"), {C("shape", QO::tr("Shape"), {QO::tr("Glass (rounded edges)"), QO::tr("Water drop (dome)")}),
+                                     C("tint", QO::tr("Tint"), {QO::tr("Clear"), QO::tr("Aqua"), QO::tr("Primary color"), QO::tr("Secondary color"),
+                                                               QO::tr("Original colors")}, 1),
+                                     P("bevel", QO::tr("Bevel size"), 1, 100, 12), P("height", QO::tr("Thickness"), 10, 300, 100),
+                                     P("body", QO::tr("Tint density"), 0, 100, 30), P("refraction", QO::tr("Refraction (layers below)"), 0, 100, 40),
+                                     P("reflection", QO::tr("Reflection"), 0, 100, 70), P("edges", QO::tr("Dark edges"), 0, 100, 60),
+                                     P("highlight", QO::tr("Highlight"), 0, 100, 90), P("highlightSize", QO::tr("Highlight size"), 0, 100, 35),
+                                     P("angle", QO::tr("Light angle"), -180, 180, 125, EffectParam::Angle),
+                                     P("caustics", QO::tr("Caustics"), 0, 100, 60), P("gloss", QO::tr("Aero gloss band"), 0, 100, 0)}, fxGlass);
+    reg.last().needsBelow = true;
     fx("Stylize", QO::tr("Edge Detect"), {P("angle", QO::tr("Angle"), -180, 180, 45, EffectParam::Angle)}, fxEdgeDetect);
     fx("Stylize", QO::tr("Emboss"), {P("angle", QO::tr("Angle"), -180, 180, 0, EffectParam::Angle)}, fxEmboss);
     fx("Stylize", QO::tr("Outline"), {P("thickness", QO::tr("Thickness"), 1, 50, 3), P("intensity", QO::tr("Intensity"), 0, 100, 50)}, fxOutline);
@@ -1454,12 +1865,32 @@ const QVector<EffectDef> &effectRegistry()
     return reg;
 }
 
+QVariantMap finalEffectValues(const EffectDef &def, QVariantMap values)
+{
+    for (const EffectParam &p : def.params)
+        if (p.applyAs.isValid())
+            values[p.key] = p.applyAs;
+    return values;
+}
+
 void runEffect(Document *doc, const EffectDef &def, const QVariantMap &params, const QImage &backup)
 {
     QImage src = backup.convertToFormat(QImage::Format_ARGB32);
     QImage dst = src.copy();
+    QVariantMap withBelow;
+    const QVariantMap *pp = &params;
+    if (def.needsBelow) {
+        // what is visible under the active layer, for effects that refract or reflect it
+        QImage below(doc->size(), QImage::Format_ARGB32_Premultiplied);
+        below.fill(0);
+        compositeLayers(below, doc->layers().mid(0, doc->activeIndex()), doc->rect());
+        withBelow = params;
+        withBelow["_below"] = below;
+        pp = &withBelow;
+    }
+    const QVariantMap &params2 = *pp;
     if (def.selectionIsSource) {
-        QVariantMap p = params;
+        QVariantMap p = params2;
         if (doc->hasSelection())
             p["_selection"] = doc->selectionMask();
         def.apply(src, dst, doc->rect(), p);
@@ -1470,7 +1901,7 @@ void runEffect(Document *doc, const EffectDef &def, const QVariantMap &params, c
     QRect roi = doc->selectionBounds();
     if (roi.isEmpty())
         return;
-    def.apply(src, dst, roi, params);
+    def.apply(src, dst, roi, params2);
     if (doc->hasSelection()) {
         const QImage &mask = doc->selectionMask();
         for (int y = 0; y < dst.height(); ++y) {
@@ -1506,6 +1937,8 @@ EffectDialog::EffectDialog(MainWindow *main, Document *doc, const EffectDef &def
         if (!m_values.contains(p.key)) {
             if (p.type == EffectParam::Curve)
                 m_values[p.key] = QVariantList{QPointF(0, 0), QPointF(255, 255)};
+            else if (p.type == EffectParam::Points)
+                m_values[p.key] = QVariantMap();
             else
                 m_values[p.key] = p.def;
         }
@@ -1622,6 +2055,40 @@ EffectDialog::EffectDialog(MainWindow *main, Document *doc, const EffectDef &def
             h->addWidget(ed);
             break;
         }
+        case EffectParam::Points: {
+            auto *map = new AnchorMap;
+            map->setMinimumHeight(280);
+            map->setImage(m_backup);
+            map->setValue(m_values[p.key]); // drops points placed on an image of another size
+            m_values[p.key] = map->value();
+            m_anchorMap = map;
+            h->addWidget(map);
+            v->addWidget(box, 1);
+            // help and Clear sit under the map's box, so the wrapped text never competes with the map for height
+            auto *row = new QHBoxLayout;
+            row->setContentsMargins(4, 0, 4, 4);
+            auto *help = new QLabel(tr("Click where you are sure it is background: that area goes, even when the subject "
+                                       "surrounds it, and the anchors teach the local light. Drag to move, right-click to "
+                                       "remove, wheel to zoom, middle button to pan."));
+            help->setWordWrap(true);
+            QFont f = help->font();
+            f.setPointSizeF(f.pointSizeF() * 0.9);
+            help->setFont(f);
+            help->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+            auto *clear = new QPushButton(tr("Clear"));
+            clear->setEnabled(!map->value().toMap().value("points").toList().isEmpty());
+            row->addWidget(help, 1);
+            row->addWidget(clear, 0, Qt::AlignTop);
+            v->addLayout(row);
+            QString key = p.key;
+            connect(map, &AnchorMap::changed, this, [this, map, clear, key] {
+                m_values[key] = map->value();
+                clear->setEnabled(!map->value().toMap().value("points").toList().isEmpty());
+                schedulePreview();
+            });
+            connect(clear, &QPushButton::clicked, map, &AnchorMap::clear);
+            continue;
+        }
         }
         v->addWidget(box);
     }
@@ -1636,16 +2103,19 @@ void EffectDialog::schedulePreview() { m_timer.start(); }
 
 void EffectDialog::preview()
 {
-    QVariantMap p = m_values;
+    QVariantMap p = m_final ? finalEffectValues(m_def, m_values) : m_values;
     p["_primary"] = m_main->colors().primary;
     p["_secondary"] = m_main->colors().secondary;
     runEffect(m_doc, m_def, p, m_backup);
+    if (m_anchorMap)
+        m_anchorMap->setImage(m_doc->activeImage());
 }
 
 void EffectDialog::done(int r)
 {
     m_timer.stop();
     if (r == QDialog::Accepted) {
+        m_final = true;
         preview();
     } else {
         m_doc->activeImage() = m_backup;
@@ -1747,3 +2217,202 @@ void CurveEditor::mouseMoveEvent(QMouseEvent *e)
 }
 
 void CurveEditor::mouseReleaseEvent(QMouseEvent *) { m_drag = -1; }
+
+// ============================================================ AnchorMap
+
+AnchorMap::AnchorMap(QWidget *parent) : QWidget(parent)
+{
+    setMouseTracking(true);
+    setCursor(Qt::CrossCursor);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+}
+
+void AnchorMap::setImage(const QImage &img)
+{
+    const bool first = m_img.isNull() || img.size() != m_img.size();
+    m_img = img;
+    const int maxDim = std::max(img.width(), img.height());
+    m_thumb = maxDim > 1600 ? img.scaled(img.size().scaled(1600, 1600, Qt::KeepAspectRatio), Qt::IgnoreAspectRatio,
+                                         Qt::SmoothTransformation)
+                            : QImage();
+    if (first) {
+        m_zoom = 1;
+        m_center = QPointF(img.width() / 2.0, img.height() / 2.0);
+    }
+    update();
+}
+
+QVariant AnchorMap::value() const
+{
+    QVariantList pts;
+    for (const QPointF &p : m_pts)
+        pts << p;
+    return QVariantMap{{"size", m_img.size()}, {"points", pts}};
+}
+
+void AnchorMap::setValue(const QVariant &v)
+{
+    m_pts.clear();
+    const QVariantMap m = v.toMap();
+    if (m.value("size").toSize() == m_img.size())
+        for (const QVariant &p : m.value("points").toList())
+            m_pts << p.toPointF();
+    update();
+}
+
+void AnchorMap::clear()
+{
+    if (m_pts.isEmpty())
+        return;
+    m_pts.clear();
+    update();
+    emit changed();
+}
+
+double AnchorMap::scale() const
+{
+    if (m_img.isNull())
+        return 1;
+    return std::min(width() / double(m_img.width()), height() / double(m_img.height())) * m_zoom;
+}
+
+QPointF AnchorMap::toWidget(const QPointF &img) const
+{
+    return QPointF(width() / 2.0, height() / 2.0) + (img - m_center) * scale();
+}
+
+QPointF AnchorMap::toImage(const QPointF &wid) const
+{
+    return m_center + (wid - QPointF(width() / 2.0, height() / 2.0)) / scale();
+}
+
+int AnchorMap::pointAt(const QPointF &wid) const
+{
+    int best = -1;
+    double bd = 9.0 * 9.0;
+    for (int i = 0; i < m_pts.size(); ++i) {
+        const QPointF d = toWidget(m_pts[i]) - wid;
+        const double dd = QPointF::dotProduct(d, d);
+        if (dd < bd)
+            bd = dd, best = i;
+    }
+    return best;
+}
+
+void AnchorMap::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.fillRect(rect(), palette().color(QPalette::Dark));
+    if (m_img.isNull())
+        return;
+    const double s = scale();
+    const QRectF area(toWidget(QPointF(0, 0)), toWidget(QPointF(m_img.width(), m_img.height())));
+    p.fillRect(area, QBrush(Icons::checkerboard(6)));
+    p.save();
+    p.setRenderHint(QPainter::SmoothPixmapTransform, s < 2);
+    p.translate(area.topLeft());
+    const QImage &src = !m_thumb.isNull() && s * m_img.width() <= m_thumb.width() * 1.2 ? m_thumb : m_img;
+    p.scale(s * m_img.width() / src.width(), s * m_img.height() / src.height());
+    p.drawImage(0, 0, src);
+    p.restore();
+    p.setRenderHint(QPainter::Antialiasing);
+    const int hot = pointAt(m_hover);
+    for (int i = 0; i < m_pts.size(); ++i) {
+        const QPointF c = toWidget(m_pts[i]);
+        p.setPen(QPen(QColor(0, 0, 0, 200), 3.5));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(c, 6, 6);
+        p.setPen(QPen(i == hot || i == m_drag ? QColor(255, 220, 40) : QColor(255, 255, 255), 2));
+        p.drawEllipse(c, 6, 6);
+        p.setPen(QPen(QColor(255, 255, 255), 1.2));
+        p.drawLine(c - QPointF(2.5, 0), c + QPointF(2.5, 0));
+        p.drawLine(c - QPointF(0, 2.5), c + QPointF(0, 2.5));
+    }
+    if (m_zoom > 1.01) {
+        p.setPen(palette().color(QPalette::BrightText));
+        p.drawText(rect().adjusted(6, 4, -6, -4), Qt::AlignRight | Qt::AlignTop, QString("%1%").arg(qRound(s * 100)));
+    }
+}
+
+void AnchorMap::mousePressEvent(QMouseEvent *e)
+{
+    const QPointF pos = e->position();
+    m_last = pos;
+    m_moved = false;
+    if (e->button() == Qt::MiddleButton || (e->button() == Qt::LeftButton && (e->modifiers() & Qt::ControlModifier))) {
+        m_pan = true;
+        setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+    if (e->button() == Qt::RightButton) {
+        const int i = pointAt(pos);
+        if (i >= 0) {
+            m_pts.removeAt(i);
+            update();
+            emit changed();
+        }
+        return;
+    }
+    if (e->button() != Qt::LeftButton)
+        return;
+    m_drag = pointAt(pos);
+    if (m_drag < 0) {
+        const QPointF ip = toImage(pos);
+        if (ip.x() < 0 || ip.y() < 0 || ip.x() >= m_img.width() || ip.y() >= m_img.height())
+            return;
+        m_pts << ip;
+        m_drag = m_pts.size() - 1;
+        m_moved = true; // a new point is a change even if it is not dragged
+    }
+    update();
+}
+
+void AnchorMap::mouseMoveEvent(QMouseEvent *e)
+{
+    const QPointF pos = e->position();
+    if (m_pan) {
+        m_center -= (pos - m_last) / scale();
+        m_center.setX(std::clamp(m_center.x(), 0.0, double(m_img.width())));
+        m_center.setY(std::clamp(m_center.y(), 0.0, double(m_img.height())));
+    } else if (m_drag >= 0) {
+        const QPointF ip = toImage(pos);
+        m_pts[m_drag] = QPointF(std::clamp(ip.x(), 0.0, m_img.width() - 1.0), std::clamp(ip.y(), 0.0, m_img.height() - 1.0));
+        m_moved = true;
+    }
+    m_last = pos;
+    m_hover = pos;
+    update();
+}
+
+void AnchorMap::mouseReleaseEvent(QMouseEvent *)
+{
+    if (m_pan) {
+        m_pan = false;
+        setCursor(Qt::CrossCursor);
+    }
+    const bool changedNow = m_drag >= 0 && m_moved;
+    m_drag = -1;
+    m_moved = false;
+    update();
+    if (changedNow)
+        emit changed(); // the preview is recomputed once per placement, not on every drag step
+}
+
+void AnchorMap::wheelEvent(QWheelEvent *e)
+{
+    if (m_img.isNull())
+        return;
+    const QPointF pos = e->position();
+    const QPointF under = toImage(pos);
+    m_zoom = std::clamp(m_zoom * std::pow(1.25, e->angleDelta().y() / 120.0), 1.0, 64.0);
+    m_center = under - (pos - QPointF(width() / 2.0, height() / 2.0)) / scale();
+    m_center.setX(std::clamp(m_center.x(), 0.0, double(m_img.width())));
+    m_center.setY(std::clamp(m_center.y(), 0.0, double(m_img.height())));
+    update();
+}
+
+void AnchorMap::leaveEvent(QEvent *)
+{
+    m_hover = QPointF(-1, -1);
+    update();
+}

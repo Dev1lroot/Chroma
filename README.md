@@ -96,13 +96,27 @@ movable floating selection, with an offer to expand the canvas), paste into new
 layer / new image; select all, deselect, invert, erase and fill selection.
 
 **Adjustments** — Auto-Level, Black and White, Brightness/Contrast, Curves,
-Hue/Saturation, Invert Colors, Levels, Posterize, Sepia.
+Hue/Saturation, Invert Colors, Levels, Posterize, Remove Background, Sepia.
+
+**Remove Background** finds the subject on its own: it learns the background's colors from the
+image edges (auto-detecting an edge the subject runs into, such as a portrait cut by the bottom of
+the frame), separates subject and background with an iterated graph cut, then refines the outline
+at full resolution and strips the background's color out of soft edge pixels. *Threshold* moves
+the cut (higher removes more). The dialog previews it as a blue-tinted overlay of what will go,
+as a black-and-white mask, or as the result; OK always applies the cut-out. Make a rough
+selection first to say "the subject is in here": everything outside it is removed.
+*Background anchors*: click on the dialog's map wherever you are sure it is background. Each
+anchor removes the stretch of backdrop it sits in, even a pocket the subject encloses (the gap
+under an arm, the inside of a ring), and nearby anchors teach the local light: a glow, shadow or
+gradient there is recognised as background, blended towards the backdrop at the image edges, so
+it goes without the subject's own colors going with it. Drag to move an anchor, right-click to
+remove it, wheel to zoom the map, middle button to pan.
 
 **Effects** — Artistic (Engraving, Halftone, Ink Sketch, Oil Painting, Pencil Sketch), Blurs (Fragment,
 Gaussian, Motion, Radial, Unfocus, Zoom), Distort (Bulge, Frosted Glass, Pixelate,
 Polar Inversion, Twist, Wobble), Noise (Add Noise, Median), Photo (Glow, Red Eye Removal,
 Sharpen, Soften Portrait, Vignette), Render (Clouds, Julia, Mandelbrot), Stylize
-(Drop Shadow, Edge Detect, Emboss, Outline, Relief). Ctrl+F repeats the last effect.
+(Drop Shadow, Edge Detect, Emboss, Glass, Outline, Relief). Ctrl+F repeats the last effect.
 
 **Files** — open anything Qt can read (PNG, JPEG, BMP, GIF, TIFF, WebP, ICO, …) and
 .ora; save .ora (layers, blend modes, opacity) or flattened PNG/JPEG/BMP/TIFF/WebP
