@@ -67,7 +67,7 @@ position and zoom.
 | B / E / P | Paintbrush / Eraser / Pencil |
 | K | Color Picker (1×1…9×9 sampling, layer or image, after-pick action) |
 | L / R | Clone Stamp (Ctrl+click sets source) / Recolor |
-| T | Text (font, size, B/I/U/S, alignment, movable while editing) |
+| T | Text (font, size, B/I/U/S, alignment, letter spacing, movable while editing; warp along an arc, round a circle, in a wave or on a Bézier curve with draggable handles) |
 | O | Line/Curve (drag handles or the line to bend, Enter to finish), Rectangle, Polygon (angle count + corner rounding), Ellipse, Freeform Shape — shapes stay in a transform box (drag, resize, right-drag to rotate) until Enter or a click outside |
 
 Paintbrush, Eraser and Clone Stamp have a **Hardness** slider next to the brush width:

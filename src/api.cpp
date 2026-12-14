@@ -945,8 +945,13 @@ void Api::addBuiltins()
                return QPolygonF(pts).boundingRect().adjusted(-w, -w, w, w);
            });
        });
-    ed("draw.text", "{text, x, y, size?=24 (px), font?, bold?, italic?, color?, layer?, antialias?, clip?}",
-       "Writes text; x, y is its top left corner.", [paint, color](const QJsonObject &p, QString *err) {
+    ed("draw.text",
+       "{text, x, y, size?=24 (px), font?, bold?, italic?, underline?, strike?, align?: left|center|right, spacing?=0, "
+       "warp?: none|arc|circle|wave|curve, bend?=50, flip?, center?:[x,y], radius?, angle?=-90, curve?:[[x,y] x4], color?, layer?, antialias?, clip?}",
+       "Writes text; x, y is its top left corner (the top centre / right for align). warp lays it along a path: arc and wave bend "
+       "it by `bend` (-100..100); circle runs it round `center` at `radius`, centred at `angle` degrees (-90 = top); curve "
+       "follows the cubic Bezier `curve`. flip hangs it under the path (on a circle it then runs anticlockwise).",
+       [paint, color](const QJsonObject &p, QString *err) {
            const QString text = p["text"].toString();
            if (text.isEmpty())
                return *err = "text", QJsonValue();
@@ -957,12 +962,39 @@ void Api::addBuiltins()
            f.setPixelSize(std::clamp(p["size"].toInt(24), 1, 4000));
            f.setBold(p["bold"].toBool());
            f.setItalic(p["italic"].toBool());
+           f.setUnderline(p["underline"].toBool());
+           f.setStrikeOut(p["strike"].toBool());
+           if (p["spacing"].toDouble() != 0)
+               f.setLetterSpacing(QFont::AbsoluteSpacing, std::clamp(p["spacing"].toDouble(), -1000.0, 1000.0));
+           static const QStringList aligns = {"left", "center", "right"}, warps = {"none", "arc", "circle", "wave", "curve"};
+           const int align = aligns.indexOf(p["align"].toString("left"));
+           if (align < 0)
+               return *err = "align: left, center or right", QJsonValue();
+           TextWarp w;
+           w.mode = warps.indexOf(p["warp"].toString("none"));
+           if (w.mode < 0)
+               return *err = "warp: none, arc, circle, wave or curve", QJsonValue();
+           w.bend = std::clamp(p["bend"].toDouble(50), -100.0, 100.0);
+           w.flip = p["flip"].toBool();
+           const QPointF xy(p["x"].toDouble(), p["y"].toDouble());
+           if (w.mode == TextWarp::Circle) {
+               QVector<QPointF> ctr;
+               if (p.contains("center") && (!toPoints(QJsonArray{p["center"]}, ctr) || ctr.size() != 1))
+                   return *err = "center: [x, y]", QJsonValue();
+               w.center = ctr.isEmpty() ? xy : ctr[0];
+               w.radius = std::clamp(p["radius"].toDouble(100), 1.0, 1e6);
+               w.angle = p["angle"].toDouble(-90);
+           } else if (w.mode == TextWarp::Curve) {
+               QVector<QPointF> pts;
+               if (!toPoints(p["curve"], pts) || pts.size() != 4)
+                   return *err = "curve: four points [[x, y], ...] (start, control, control, end)", QJsonValue();
+               for (int i = 0; i < 4; ++i)
+                   w.ctrl[i] = pts[i];
+           }
+           const QPainterPath path = TextLayoutPath(text.split('\n'), f, align, xy, w).path();
            return paint(p, err, [&](QPainter &q) {
-               q.setFont(f);
-               q.setPen(c);
-               QRectF r;
-               q.drawText(QRectF(p["x"].toDouble(), p["y"].toDouble(), 1e6, 1e6), Qt::AlignLeft | Qt::AlignTop, text, &r);
-               return r;
+               q.fillPath(path, c);
+               return path.boundingRect();
            });
        });
     ed("draw.fill", "{color?, layer?}", "Fills the selection (or the whole layer) with a colour.", [this, paint, color](const QJsonObject &p, QString *err) {

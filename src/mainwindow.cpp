@@ -910,6 +910,35 @@ QToolBar *MainWindow::createOptionsBar()
     }
     sep(OptFont);
 
+    // text warp: along an arc, round a circle, in a wave or on a free curve
+    add(OptTextWarp, label(tr("Warp: ")));
+    m_warpCombo = new QComboBox;
+    m_warpCombo->setToolTip(tr("Lay the text along a path: an arc, a circle, a wave or a curve you shape on the canvas"));
+    {
+        static const char *icons[] = {"warpnone", "warparc", "warpcircle", "warpwave", "warpcurve"};
+        for (int i = 0; i < TextWarp::ModeCount; ++i)
+            m_warpCombo->addItem(Icons::get(icons[i]), textWarpName(i));
+    }
+    connect(m_warpCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int i) {
+        m_settings.textWarp = i;
+        m_settings.notify();
+    });
+    add(OptTextWarp, m_warpCombo);
+    m_textFlip = new QAction(Icons::get("textflip"), tr("Flip: text hangs under the path (on a circle it runs the other way, "
+                                                          "for the bottom of a badge)"), this);
+    m_textFlip->setCheckable(true);
+    connect(m_textFlip, &QAction::toggled, this, [this](bool on) {
+        m_settings.textFlip = on;
+        m_settings.notify();
+    });
+    addAct(OptTextWarp, m_textFlip);
+    sep(OptTextWarp);
+    m_bendCombo = stepper(OptTextWarp, tr("Bend: "), tr("Arc: how far the text bends, 100 = a half circle, negative bends down. "
+                                                         "Wave: its height, in % of the font size"),
+                          &m_settings.textBend, -100, 100, {-100, -75, -50, -25, 0, 25, 50, 75, 100});
+    m_spacingCombo = stepper(OptTextWarp, tr("Spacing: "), tr("Extra pixels between letters"),
+                             &m_settings.letterSpacing, -100, 1000, {-4, -2, -1, 0, 1, 2, 4, 8, 12, 16, 24, 32});
+
     // shape type
     add(OptShapeType, label(tr("Shape type: ")));
     m_shapeButton = dropButton(tb);
@@ -1510,10 +1539,18 @@ void MainWindow::updateOptionsBar()
     m_floodButton->setToolTip(floodNames[int(s.floodMode)]);
     static const char *shapeIcons[] = {"shapeoutline", "shapefill", "shapeboth"};
     m_shapeButton->setIcon(Icons::get(shapeIcons[int(s.shapeType)]));
-    for (auto [box, v] : {std::pair{m_sidesCombo, s.polygonSides}, std::pair{m_radiusCombo, s.radius}}) {
+    for (auto [box, v] : {std::pair{m_sidesCombo, s.polygonSides}, std::pair{m_radiusCombo, s.radius},
+                          std::pair{m_bendCombo, s.textBend}, std::pair{m_spacingCombo, s.letterSpacing}}) {
         QSignalBlocker b(box);
         if (box->currentText() != QString::number(v))
             box->setEditText(QString::number(v));
+    }
+    {
+        QSignalBlocker b(m_warpCombo), b2(m_textFlip);
+        m_warpCombo->setCurrentIndex(s.textWarp);
+        m_textFlip->setChecked(s.textFlip);
+        m_textFlip->setEnabled(s.textWarp != TextWarp::None);
+        m_bendCombo->setEnabled(s.textWarp == TextWarp::Arc || s.textWarp == TextWarp::Wave);
     }
     m_tolerance->setValue(s.tolerance);
     m_hardness->setValue(s.hardness);

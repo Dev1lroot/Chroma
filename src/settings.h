@@ -37,6 +37,10 @@ public:
     int fontSize = 12;
     bool bold = false, italic = false, underline = false, strike = false;
     int textAlign = 0;                  // 0 left, 1 center, 2 right
+    int textWarp = 0;                   // TextWarp::Mode: straight, arc, circle, wave, curve
+    int textBend = 50;                  // -100..100: arc curvature / wave amplitude
+    bool textFlip = false;              // text hangs under its path (circle: runs counter-clockwise)
+    int letterSpacing = 0;              // extra px between letters
     int lineStyle = 0;                  // index into dash style list
     int arrowStart = 0, arrowEnd = 0;
     int radius = 0;                     // shape corner rounding, px

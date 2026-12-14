@@ -889,6 +889,42 @@ void drawIcon(QPainter &p, const QString &n)
         alignLines(p, 1);
     } else if (n == "alignright") {
         alignLines(p, 2);
+    } else if (n.startsWith("warp") || n == "textflip") {
+        // a guide path with little letter blocks standing on it
+        QPainterPath g;
+        if (n == "warparc") {
+            g.moveTo(1.5, 12);
+            g.quadTo(8, 0, 14.5, 12);
+        } else if (n == "warpcircle") {
+            g.addEllipse(QPointF(8, 9), 5.5, 5.5);
+        } else if (n == "warpwave") {
+            g.moveTo(1, 9);
+            g.cubicTo(4, 3, 6, 3, 8, 9);
+            g.cubicTo(10, 15, 12, 15, 15, 9);
+        } else if (n == "warpcurve") {
+            g.moveTo(1.5, 13);
+            g.cubicTo(3, 2, 12, 15, 14.5, 4);
+        } else {
+            g.moveTo(1, 11);
+            g.lineTo(15, 11);
+        }
+        p.setPen(QPen(QColor(110, 120, 140), 0.9, n == "warpnone" || n == "textflip" ? Qt::SolidLine : Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(g);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(20, 40, 90));
+        const bool under = n == "textflip";
+        const qreal ts[] = {0.18, 0.5, 0.82};
+        for (qreal t : ts) {
+            if (n == "warpcircle")
+                t = 0.6 + t * 0.37;       // across the top (the ellipse starts at 3 o'clock and runs clockwise)
+            const QPointF pt = g.pointAtPercent(t);
+            p.save();
+            p.translate(pt);
+            p.rotate(-g.angleAtPercent(t));
+            p.drawRect(QRectF(-1.4, under ? 1 : -5, 2.8, 4));
+            p.restore();
+        }
     } else if (n == "fliph" || n == "flipv") {
         p.save();
         if (n == "flipv") {

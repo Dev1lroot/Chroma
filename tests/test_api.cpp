@@ -19,6 +19,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <cmath>
 #include <cstdio>
 #include <functional>
 
@@ -93,6 +94,50 @@ int main(int argc, char **argv)
         CHECK(at(d.get(), 15, 15) == QColor(Qt::white));
         CHECK(call(api, "history.redo").toBool());
         CHECK(at(d.get(), 15, 15) == QColor(255, 0, 0));
+
+        // text along a path
+        {
+            std::unique_ptr<Document> t(newDoc(200, 200));
+            Api tapi([&] { return t.get(); });
+            auto dark = [&](auto inside) {
+                int n = 0, out = 0;
+                const QImage &img = t->layers()[0].image;
+                for (int y = 0; y < 200; ++y)
+                    for (int x = 0; x < 200; ++x)
+                        if (qGray(img.pixel(x, y)) < 100)
+                            (inside(x, y) ? n : out)++;
+                return std::pair{n, out};
+            };
+            // round a circle: every inked pixel lies in a ring just outside the radius
+            call(tapi, "draw.text", {{"text", "CHROMA CIRCLE TEXT"}, {"warp", "circle"}, {"center", QJsonArray{100, 100}},
+                                     {"radius", 60}, {"size", 18}, {"color", "black"}, {"align", "center"}});
+            auto ring = dark([](int x, int y) { const double r = std::hypot(x - 100.0, y - 100.0); return r > 52 && r < 84; });
+            CHECK(ring.first > 300 && ring.second == 0);
+            CHECK(dark([](int x, int y) { return y < 50 && x > 80 && x < 120; }).first > 20);   // centred at the top
+            if (qEnvironmentVariableIsSet("CHROMA_DUMP")) t->layers()[0].image.save(qEnvironmentVariable("CHROMA_DUMP") + "/circle.png");
+            // flipped: under the circle, still outside it
+            call(tapi, "draw.fill", {{"color", "white"}});
+            call(tapi, "draw.text", {{"text", "BOTTOM"}, {"warp", "circle"}, {"center", QJsonArray{100, 100}}, {"flip", true},
+                                     {"radius", 60}, {"angle", 90}, {"size", 18}, {"color", "black"}, {"align", "center"}});
+            auto under = dark([](int x, int y) { const double r = std::hypot(x - 100.0, y - 100.0); return r > 56 && r < 84 && y > 120; });
+            CHECK(under.first > 100 && under.second == 0);
+            if (qEnvironmentVariableIsSet("CHROMA_DUMP")) t->layers()[0].image.save(qEnvironmentVariable("CHROMA_DUMP") + "/flip.png");
+            // an arc and a curve draw something; a curve needs its four points
+            call(tapi, "draw.fill", {{"color", "white"}});
+            call(tapi, "draw.text", {{"text", "Arched text"}, {"warp", "arc"}, {"bend", 80}, {"x", 100}, {"y", 20}, {"align", "center"},
+                                     {"size", 24}, {"color", "black"}, {"underline", true}});
+            call(tapi, "draw.text", {{"text", "Wavy line\nsecond"}, {"warp", "wave"}, {"bend", 60}, {"x", 10}, {"y", 80},
+                                     {"size", 20}, {"color", "black"}});
+            call(tapi, "draw.text", {{"text", "On a curve"}, {"warp", "curve"}, {"size", 20}, {"color", "black"},
+                                     {"curve", QJsonArray{QJsonArray{10, 190}, QJsonArray{60, 120}, QJsonArray{140, 200}, QJsonArray{190, 150}}}});
+            CHECK(dark([](int, int y) { return y < 75; }).first > 100);
+            if (qEnvironmentVariableIsSet("CHROMA_DUMP")) t->layers()[0].image.save(qEnvironmentVariable("CHROMA_DUMP") + "/arc.png");
+            QString terr;
+            call(tapi, "draw.text", {{"text", "x"}, {"warp", "curve"}}, &terr);
+            CHECK(terr.contains("curve"));
+            call(tapi, "draw.text", {{"text", "x"}, {"warp", "spiral"}}, &terr);
+            CHECK(terr.contains("warp"));
+        }
 
         // one step for many calls
         const int steps = d->history().size();

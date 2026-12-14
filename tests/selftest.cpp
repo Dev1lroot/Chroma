@@ -617,6 +617,55 @@ int main(int argc, char **argv)
     key(Qt::Key_Backspace);
     key(Qt::Key_Escape);
     CHECK(d->history().last().name == "Text", "escape commits text");
+    {
+        // text round a circle: the click is the centre, the round handle sets radius and start
+        const QImage plain = d->activeImage().copy();
+        auto inked = [&](QRect r) {
+            int n = 0;
+            for (int y = r.top(); y <= r.bottom(); ++y)
+                for (int x = r.left(); x <= r.right(); ++x)
+                    n += d->activeImage().pixel(x, y) != plain.pixel(x, y);
+            return n;
+        };
+        const int steps = d->history().size();
+        w.settings().textWarp = TextWarp::Circle;
+        w.settings().notify();
+        click({200, 150});
+        for (QChar ch : QString("ROUND TEXT"))
+            key(ch.unicode(), QString(ch));
+        const int r0 = std::max(40, int(std::round(4 * w.settings().fontSize * d->dpi / 72.0)));
+        CHECK(inked(QRect(170, 150 - r0 - 22, 60, 24)) > 20 && inked(QRect(170, 150 + r0 - 4, 60, 30)) == 0,
+              "circle text: sits on top of the circle round the clicked centre");
+        drag({200, 150.0 - r0}, {200, 150.0 + r0 + 20});
+        CHECK(inked(QRect(170, 150 - r0 - 22, 60, 24)) == 0 && inked(QRect(160, 150 + r0 + 20, 80, 30)) > 20,
+              "circle text: dragging the handle moves it round and out");
+        w.settings().textFlip = true;
+        w.settings().notify();
+        CHECK(inked(QRect(160, 150 + r0 + 20, 80, 30)) > 20, "circle text: flip keeps it readable under the circle");
+        shot("03c-circle-text");
+        key(Qt::Key_Escape);
+        CHECK(d->history().size() == steps + 1 && d->history().last().name == "Text", "circle text commits as one step");
+        // text on a curve: dragging the end handle reshapes it
+        w.settings().textWarp = TextWarp::Curve;
+        w.settings().textFlip = false;
+        w.settings().notify();
+        w.action("undo")->trigger();
+        pump();
+        click({40, 60});
+        for (QChar ch : QString("Curvy"))
+            key(ch.unicode(), QString(ch));
+        const QImage curved = d->activeImage().copy();
+        const qreal asc = QFontMetricsF([&] { QFont f(w.settings().fontFamily);
+            f.setPixelSize(std::max(1, int(std::round(w.settings().fontSize * d->dpi / 72.0)))); return f; }()).ascent();
+        drag({40, 60 + asc}, {40, 200});
+        CHECK(d->activeImage() != curved && w.tool(ToolId::Text)->isEditing(), "curve text: dragging the start handle bends the text");
+        key(Qt::Key_Escape);
+        w.action("undo")->trigger();
+        pump();
+        CHECK(d->activeImage() == plain, "undo removes the warped text");
+        w.settings().textWarp = TextWarp::None;
+        w.settings().notify();
+    }
     shot("03-shapes");
     int before = d->history().size();
     key(Qt::Key_B, "b");

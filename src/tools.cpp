@@ -11,6 +11,10 @@
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QTextLayout>
+#include <QGlyphRun>
+#include <QRawFont>
+#include <QPainterPathStroker>
+#include <memory>
 #include <QFontMetricsF>
 #include <QtMath>
 #include <unordered_map>
@@ -1823,6 +1827,450 @@ private:
     Qt::MouseButton m_button = Qt::LeftButton;
 };
 
+// ============================================================ text on a path
+
+QString textWarpName(int mode)
+{
+    switch (mode) {
+    case TextWarp::Arc: return QObject::tr("Arc");
+    case TextWarp::Circle: return QObject::tr("Circle");
+    case TextWarp::Wave: return QObject::tr("Wave");
+    case TextWarp::Curve: return QObject::tr("Curve");
+    default: return QObject::tr("Straight");
+    }
+}
+
+namespace {
+// A polyline walked by arc length: open ones carry on straight past their ends, closed ones wrap around.
+struct Baseline
+{
+    QVector<QPointF> pts;
+    QVector<qreal> len;                      // cumulative length at each point
+    bool closed = false;
+
+    void finish()
+    {
+        if (closed && !pts.isEmpty())
+            pts.append(pts.front());
+        len.resize(pts.size());
+        for (int i = 0; i < pts.size(); ++i)
+            len[i] = i ? len[i - 1] + QLineF(pts[i - 1], pts[i]).length() : 0;
+    }
+    qreal total() const { return len.isEmpty() ? 0 : len.back(); }
+    qreal lengthAt(qreal idx) const
+    {
+        if (pts.size() < 2)
+            return 0;
+        idx = std::clamp<qreal>(idx, 0, pts.size() - 1);
+        const int i = std::min(int(idx), int(pts.size()) - 2);
+        return len[i] + (idx - i) * (len[i + 1] - len[i]);
+    }
+    static qreal dirAngle(QPointF a, QPointF b)
+    {
+        const QPointF d = b - a;
+        return d.isNull() ? 0 : std::atan2(d.y(), d.x());
+    }
+    // point at arc length s and the direction the path runs there (radians, y down)
+    void frame(qreal s, QPointF *p, qreal *ang) const
+    {
+        const int n = pts.size();
+        if (n < 2) {
+            *p = pts.value(0);
+            *ang = 0;
+            return;
+        }
+        const qreal T = total();
+        if (closed && T > 0) {
+            s = std::fmod(s, T);
+            if (s < 0)
+                s += T;
+        }
+        if (s <= 0 && !closed) {
+            *ang = dirAngle(pts[0], pts[1]);
+            *p = pts[0] + s * QPointF(std::cos(*ang), std::sin(*ang));
+            return;
+        }
+        if (s >= T && !closed) {
+            *ang = dirAngle(pts[n - 2], pts[n - 1]);
+            *p = pts[n - 1] + (s - T) * QPointF(std::cos(*ang), std::sin(*ang));
+            return;
+        }
+        int i = int(std::upper_bound(len.begin(), len.end(), s) - len.begin()) - 1;
+        i = std::clamp(i, 0, n - 2);
+        const qreal seg = len[i + 1] - len[i];
+        const qreal t = seg > 0 ? (s - len[i]) / seg : 0;
+        *p = pts[i] + t * (pts[i + 1] - pts[i]);
+        // blend towards the neighbouring segment so glyphs turn smoothly
+        const qreal a0 = dirAngle(pts[i], pts[i + 1]);
+        int j = t < 0.5 ? i - 1 : i + 1;
+        if (closed)
+            j = (j + (n - 1)) % (n - 1);
+        if (j < 0 || j > n - 2) {
+            *ang = a0;
+            return;
+        }
+        qreal a1 = dirAngle(pts[j], pts[j + 1]);
+        a1 = a0 + std::remainder(a1 - a0, 2 * M_PI);
+        const qreal w = t < 0.5 ? 0.5 - t : t - 0.5;
+        *ang = a0 + (a1 - a0) * w;
+    }
+    // the same path moved `d` to the right of its direction (below it, for text)
+    Baseline offset(qreal d) const
+    {
+        Baseline b;
+        b.closed = closed;
+        const int n = closed ? pts.size() - 1 : pts.size();
+        if (d == 0 || n < 2) {
+            b.pts = closed ? pts.mid(0, n) : pts;
+        } else {
+            b.pts.resize(n);
+            for (int i = 0; i < n; ++i) {
+                const int pi = i > 0 ? i - 1 : (closed ? n - 1 : 0);
+                const int ni = i < n - 1 ? i + 1 : (closed ? 0 : n - 1);
+                const qreal a = dirAngle(pts[pi], pts[ni]);
+                b.pts[i] = pts[i] + d * QPointF(-std::sin(a), std::cos(a));
+            }
+        }
+        b.finish();
+        return b;
+    }
+};
+
+QPointF bezier(const QPointF c[4], qreal t)
+{
+    const qreal u = 1 - t;
+    return u * u * u * c[0] + 3 * u * u * t * c[1] + 3 * u * t * t * c[2] + t * t * t * c[3];
+}
+} // namespace
+
+struct TextLayoutPath::Impl
+{
+    QStringList lines;
+    QFont font;
+    int align = 0;
+    QPointF origin;
+    TextWarp warp;
+    qreal ascent = 0, descent = 0, spacing = 0;
+    QVector<qreal> widths;
+    std::vector<std::unique_ptr<QTextLayout>> layouts;
+    bool warped = false;
+    Baseline base;
+    qreal anchorIdx = 0;                     // where on `base` the text is aligned (fractional point index)
+    qreal guideFrom = 0, guideTo = 0;        // stretch of `base` shown as the guide
+    QVector<Baseline> lineBase;
+    QVector<qreal> lineStart;                // arc length where each line begins on its baseline
+    QPainterPath path;
+    qreal waveAmp = 0, waveLength = 1, waveX0 = 0;   // Wave: a vertical displacement, letters stay upright
+
+    bool isWave() const { return warped && warp.mode == TextWarp::Wave; }
+    qreal waveY(qreal x) const { return -waveAmp * std::sin(2 * M_PI * (x - waveX0) / waveLength); }
+    void addDecorations(int i, const QFontMetricsF &fm);
+    qreal lineX(int i) const
+    {
+        const qreal w = widths[i];
+        return align == 1 ? origin.x() - w / 2 : align == 2 ? origin.x() - w : origin.x();
+    }
+    void buildBase();
+    void buildPath();
+};
+
+void TextLayoutPath::Impl::buildBase()
+{
+    const qreal aF = align * 0.5;
+    qreal L = 0;
+    for (qreal w : widths)
+        L = std::max(L, w);
+    const qreal px = font.pixelSize() > 0 ? font.pixelSize() : QFontInfo(font).pixelSize();
+    L = std::max(L, qreal(px));
+    const QPointF A = warp.flip ? origin : origin + QPointF(0, ascent);
+    const qreal bend = std::clamp<qreal>(warp.bend, -100, 100);
+    guideFrom = -aF * L;
+    guideTo = (1 - aF) * L;
+
+    switch (warp.mode) {
+    case TextWarp::Arc: {
+        // a circular arc whose top sits over the middle of the widest line
+        const qreal k = bend / 100 * M_PI / L;
+        const qreal apex = L * (0.5 - aF);
+        qreal lo = -aF * L - L, hi = (1 - aF) * L + L;
+        if (std::fabs(k) > 1e-9) {
+            const qreal half = M_PI / std::fabs(k) * 0.999;
+            lo = std::max(lo, apex - half);
+            hi = std::min(hi, apex + half);
+        }
+        const qreal step = std::max<qreal>(1, (hi - lo) / 1500);
+        const int jlo = int(std::ceil(lo / step)), jhi = int(std::floor(hi / step));
+        const qreal t0 = -k * apex;
+        for (int j = jlo; j <= jhi; ++j) {
+            const qreal s = j * step;
+            if (std::fabs(k) < 1e-9) {
+                base.pts.append(A + QPointF(s, 0));
+            } else {
+                const qreal t = k * (s - apex);
+                base.pts.append(A + QPointF((std::sin(t) - std::sin(t0)) / k, (std::cos(t0) - std::cos(t)) / k));
+            }
+        }
+        anchorIdx = -jlo;
+        break;
+    }
+    case TextWarp::Wave: {
+        // one full wave across the widest line
+        const qreal lambda = std::max<qreal>(L, 2 * px);
+        const qreal amp = bend / 100 * px;
+        waveAmp = amp;
+        waveLength = lambda;
+        waveX0 = origin.x() - aF * L;
+        const qreal step = std::max<qreal>(0.5, lambda / 128);
+        const int jlo = int(std::floor((-aF * L - L) / step)), jhi = int(std::ceil(((1 - aF) * L + L) / step));
+        for (int j = jlo; j <= jhi; ++j) {
+            const qreal x = j * step;
+            base.pts.append(A + QPointF(x, waveY(A.x() + x)));
+        }
+        anchorIdx = -jlo;
+        break;
+    }
+    case TextWarp::Circle: {
+        const qreal R = std::max<qreal>(1, warp.radius);
+        const int n = std::clamp(int(std::ceil(2 * M_PI * R / 2)), 64, 4096);
+        const qreal a0 = qDegreesToRadians(warp.angle), dir = warp.flip ? -1 : 1;
+        for (int j = 0; j < n; ++j) {
+            const qreal a = a0 + dir * 2 * M_PI * j / n;
+            base.pts.append(warp.center + R * QPointF(std::cos(a), std::sin(a)));
+        }
+        base.closed = true;
+        anchorIdx = 0;
+        guideFrom = 0;
+        guideTo = 2 * M_PI * R;
+        break;
+    }
+    case TextWarp::Curve:
+    default: {
+        const int n = 256;
+        for (int j = 0; j <= n; ++j)
+            base.pts.append(bezier(warp.ctrl, qreal(j) / n));
+        break;
+    }
+    }
+    base.finish();
+    if (warp.mode == TextWarp::Curve) {
+        // anchored at the start, middle or end of the curve, as the alignment says
+        const qreal at = aF * base.total();
+        int i = int(std::upper_bound(base.len.begin(), base.len.end(), at) - base.len.begin()) - 1;
+        i = std::clamp(i, 0, int(base.pts.size()) - 2);
+        const qreal seg = base.len[i + 1] - base.len[i];
+        anchorIdx = i + (seg > 0 ? (at - base.len[i]) / seg : 0);
+        guideFrom = -at;
+        guideTo = base.total() - at;
+    }
+
+    for (int i = 0; i < lines.size(); ++i) {
+        const qreal d = i * spacing + (warp.flip ? ascent : 0);
+        lineBase.append(base.offset(d));
+        lineStart.append(lineBase.back().lengthAt(anchorIdx) - aF * widths[i]);
+    }
+}
+
+void TextLayoutPath::Impl::addDecorations(int i, const QFontMetricsF &fm)
+{
+    // underline / strike-out follow the warp too
+    QVector<qreal> decor;
+    if (font.underline())
+        decor.append(fm.underlinePos());
+    if (font.strikeOut())
+        decor.append(-fm.strikeOutPos());
+    if (decor.isEmpty() || widths[i] <= 0)
+        return;
+    const int n = std::clamp(int(widths[i] / 2), 2, 2000);
+    for (qreal off : decor) {
+        QPainterPath line;
+        for (int j = 0; j <= n; ++j) {
+            const qreal x = widths[i] * j / n;
+            QPointF p;
+            if (isWave()) {
+                p = QPointF(lineX(i) + x, origin.y() + i * spacing + ascent + off);
+                p.ry() += waveY(p.x());
+            } else {
+                qreal ang;
+                lineBase[i].frame(lineStart[i] + x, &p, &ang);
+                p += off * QPointF(-std::sin(ang), std::cos(ang));
+            }
+            j ? line.lineTo(p) : line.moveTo(p);
+        }
+        QPainterPathStroker st;
+        st.setWidth(std::max<qreal>(1, fm.lineWidth()));
+        st.setCapStyle(Qt::FlatCap);
+        st.setJoinStyle(Qt::RoundJoin);
+        path.addPath(st.createStroke(line));
+    }
+}
+
+void TextLayoutPath::Impl::buildPath()
+{
+    path = QPainterPath();
+    path.setFillRule(Qt::WindingFill);
+    if (!warped) {
+        for (int i = 0; i < lines.size(); ++i)
+            path.addText(QPointF(lineX(i), origin.y() + i * spacing + ascent), font, lines[i]);
+        return;
+    }
+    QFontMetricsF fm(font);
+    if (isWave()) {
+        // straight text, every outline point then moved up or down by the wave at its x
+        QFont plain = font;
+        plain.setUnderline(false);
+        plain.setStrikeOut(false);
+        for (int i = 0; i < lines.size(); ++i) {
+            QPainterPath t;
+            t.addText(QPointF(lineX(i), origin.y() + i * spacing + ascent), plain, lines[i]);
+            for (int k = 0; k < t.elementCount(); ++k) {
+                const QPainterPath::Element e = t.elementAt(k);
+                t.setElementPositionAt(k, e.x, e.y + waveY(e.x));
+            }
+            path.addPath(t);
+            addDecorations(i, fm);
+        }
+        return;
+    }
+    for (int i = 0; i < lines.size(); ++i) {
+        const Baseline &lb = lineBase[i];
+        const qreal s0 = lineStart[i];
+        QTextLayout &lay = *layouts[i];
+        const qreal la = lay.lineAt(0).ascent();
+        for (const QGlyphRun &run : lay.glyphRuns()) {
+            const QRawFont rf = run.rawFont();
+            const QVector<quint32> idx = run.glyphIndexes();
+            const QVector<QPointF> pos = run.positions();
+            const QVector<QPointF> adv = rf.advancesForGlyphIndexes(idx);
+            // fonts without a real bold / italic face: thicken / slant the outlines ourselves
+            const bool fakeBold = font.bold() && rf.weight() < QFont::DemiBold;
+            const bool fakeItalic = font.italic() && rf.style() == QFont::StyleNormal;
+            for (int k = 0; k < idx.size(); ++k) {
+                QPainterPath g = rf.pathForGlyph(idx[k]);
+                if (g.isEmpty())
+                    continue;
+                if (fakeItalic)
+                    g = QTransform(1, 0, -0.2, 1, 0, 0).map(g);
+                if (fakeBold) {
+                    QPainterPathStroker st;
+                    st.setWidth(std::max<qreal>(0.5, rf.pixelSize() / 24));
+                    st.setJoinStyle(Qt::RoundJoin);
+                    g = g.united(st.createStroke(g));
+                }
+                const qreal half = adv.value(k).x() / 2;
+                QPointF p;
+                qreal ang;
+                lb.frame(s0 + pos[k].x() + half, &p, &ang);
+                QTransform t;
+                t.translate(p.x(), p.y());
+                t.rotateRadians(ang);
+                t.translate(-half, pos[k].y() - la);
+                path.addPath(t.map(g));
+            }
+        }
+        addDecorations(i, fm);
+    }
+}
+
+TextLayoutPath::TextLayoutPath(const QStringList &lines, const QFont &font, int align, QPointF origin, const TextWarp &warp)
+    : d(new Impl)
+{
+    d->lines = lines.isEmpty() ? QStringList{QString()} : lines;
+    d->font = font;
+    d->align = std::clamp(align, 0, 2);
+    d->origin = origin;
+    d->warp = warp;
+    d->warped = warp.mode > TextWarp::None && warp.mode < TextWarp::ModeCount;
+    QFontMetricsF fm(font);
+    d->ascent = fm.ascent();
+    d->descent = fm.descent();
+    d->spacing = fm.lineSpacing();
+    for (const QString &l : d->lines) {
+        d->widths.append(fm.horizontalAdvance(l));
+        if (d->warped) {
+            auto lay = std::make_unique<QTextLayout>(l, font);
+            QTextOption opt;
+            opt.setWrapMode(QTextOption::NoWrap);
+            lay->setTextOption(opt);
+            lay->beginLayout();
+            QTextLine tl = lay->createLine();
+            if (tl.isValid())
+                tl.setLineWidth(1e7);
+            lay->endLayout();
+            d->layouts.push_back(std::move(lay));
+        }
+    }
+    if (d->warped)
+        d->buildBase();
+    d->buildPath();
+}
+
+TextLayoutPath::~TextLayoutPath() { delete d; }
+
+QPainterPath TextLayoutPath::path() const { return d->path; }
+
+QLineF TextLayoutPath::caret(int line, int col) const
+{
+    line = std::clamp(line, 0, int(d->lines.size()) - 1);
+    col = std::clamp(col, 0, int(d->lines[line].size()));
+    if (!d->warped) {
+        const qreal x = d->lineX(line) + QFontMetricsF(d->font).horizontalAdvance(d->lines[line].left(col));
+        const qreal y = d->origin.y() + line * d->spacing;
+        return QLineF(x, y, x, y + d->spacing);
+    }
+    if (d->isWave()) {
+        const qreal x = d->lineX(line) + QFontMetricsF(d->font).horizontalAdvance(d->lines[line].left(col));
+        const qreal y = d->origin.y() + line * d->spacing + d->waveY(x);
+        return QLineF(x, y, x, y + d->spacing);
+    }
+    const QTextLine tl = d->layouts[line]->lineAt(0);
+    const qreal x = tl.isValid() ? tl.cursorToX(col) : 0;
+    QPointF p;
+    qreal ang;
+    d->lineBase[line].frame(d->lineStart[line] + x, &p, &ang);
+    const QPointF down(-std::sin(ang), std::cos(ang));
+    return QLineF(p - d->ascent * down, p + d->descent * down);
+}
+
+void TextLayoutPath::hit(QPointF pos, int *line, int *col) const
+{
+    qreal best = 1e18;
+    *line = 0;
+    *col = 0;
+    if (!d->warped) {
+        const int l = std::clamp(int(std::floor((pos.y() - d->origin.y()) / d->spacing)), 0, int(d->lines.size()) - 1);
+        *line = l;
+        for (int c = 0; c <= d->lines[l].size(); ++c) {
+            const qreal dist = std::fabs(caret(l, c).center().x() - pos.x());
+            if (dist < best) { best = dist; *col = c; }
+        }
+        return;
+    }
+    for (int l = 0; l < d->lines.size(); ++l)
+        for (int c = 0; c <= d->lines[l].size(); ++c) {
+            const QPointF m = caret(l, c).center() - pos;
+            const qreal dist = QPointF::dotProduct(m, m);
+            if (dist < best) { best = dist; *line = l; *col = c; }
+        }
+}
+
+QPainterPath TextLayoutPath::guide() const
+{
+    QPainterPath g;
+    if (!d->warped)
+        return g;
+    const Baseline &b = d->base;
+    const qreal s0 = b.lengthAt(d->anchorIdx);
+    const qreal from = s0 + d->guideFrom, to = s0 + d->guideTo;
+    const int n = std::clamp(int((to - from) / 2), 2, 2000);
+    for (int j = 0; j <= n; ++j) {
+        QPointF p;
+        qreal ang;
+        b.frame(from + (to - from) * j / n, &p, &ang);
+        j ? g.lineTo(p) : g.moveTo(p);
+    }
+    return g;
+}
+
 // ============================================================ text tool
 
 class TextTool : public Tool
@@ -1834,11 +2282,24 @@ public:
     QString name() const override { return QObject::tr("Text"); }
     QString iconName() const override { return "text"; }
     QChar shortcut() const override { return 'T'; }
-    quint32 options() const override { return OptFont | OptFill | OptAntialias | OptAlphaBlend; }
+    quint32 options() const override { return OptFont | OptTextWarp | OptFill | OptAntialias | OptAlphaBlend; }
     QString helpText() const override
     {
-        return QObject::tr("Text: Left click to place cursor, then type desired text. Text color is primary color. "
-                           "Drag the small handle to move the text.");
+        switch (settings().textWarp) {
+        case TextWarp::Circle:
+            return QObject::tr("Text on a circle: Left click the circle's centre, then type. Drag the round handle to "
+                               "change the radius and where the text starts; Flip puts it under the circle.");
+        case TextWarp::Curve:
+            return QObject::tr("Text on a curve: Left click where the curve starts, then type. Drag the four round "
+                               "handles to shape the curve.");
+        case TextWarp::Arc:
+        case TextWarp::Wave:
+            return QObject::tr("Warped text: Left click to place cursor, then type. Bend sets how strongly it curves; "
+                               "drag the small handle to move the text.");
+        default:
+            return QObject::tr("Text: Left click to place cursor, then type desired text. Text color is primary color. "
+                               "Drag the small handle to move the text.");
+        }
     }
     QCursor cursor() const override { return Qt::IBeamCursor; }
     bool isEditing() const override { return m_editing; }
@@ -1849,24 +2310,28 @@ public:
         if (m_hooked)
             return;
         m_hooked = true;
-        connect(&settings(), &ToolSettings::changed, this, [this] { if (m_editing) render(); });
+        connect(&settings(), &ToolSettings::changed, this, [this] {
+            if (m_editing)
+                render();
+            if (main->currentTool() == this)
+                setStatus(helpText());
+        });
         connect(&colors(), &ColorState::changed, this, [this] { if (m_editing) render(); });
     }
 
     void mousePress(CanvasView *v, const ToolEvent &e) override
     {
         if (m_editing && m_doc == doc()) {
-            QRectF box = v->imageToView(textBounds());
-            QPointF h = box.bottomRight() + QPointF(4, 4);
-            if (QLineF(h, e.viewPos).length() <= kHandleHit + 2) {
-                m_moving = true;
+            const int h = handleAt(v, e.viewPos);
+            if (h != NoHandle) {
+                m_drag = h;
                 m_moveStart = e.pos;
                 m_originStart = m_origin;
                 return;
             }
-            if (box.adjusted(-2, -2, 2, 2).contains(e.viewPos)) {
-                // click inside text: place caret on the nearest line/column
-                placeCaret(e.pos);
+            if (onText(v, e)) {
+                // click on the text: place caret at the nearest character
+                lay().hit(e.pos, &m_line, &m_col);
                 v->updateOverlay();
                 return;
             }
@@ -1876,6 +2341,15 @@ public:
         m_doc = doc();
         m_backup = m_doc->activeImage();
         m_origin = QPointF(std::round(e.pos.x()), std::round(e.pos.y()));
+        // geometry for the circle / curve modes, relative to the click
+        QFontMetricsF fm(font());
+        const qreal px = font().pixelSize();
+        m_circleVec = QPointF(0, -std::max<qreal>(40, 4 * px));
+        const qreal len = std::max<qreal>(160, 10 * px), asc = fm.ascent();
+        m_ctrl[0] = QPointF(0, asc);
+        m_ctrl[1] = QPointF(len / 3, asc - len / 4);
+        m_ctrl[2] = QPointF(2 * len / 3, asc - len / 4);
+        m_ctrl[3] = QPointF(len, asc);
         m_lines = QStringList{QString()};
         m_line = 0;
         m_col = 0;
@@ -1885,20 +2359,24 @@ public:
 
     void mouseMove(CanvasView *v, const ToolEvent &e) override
     {
-        if (m_moving && m_doc == doc()) {
-            QPointF d = e.pos - m_moveStart;
-            m_origin = m_originStart + QPointF(std::round(d.x()), std::round(d.y()));
+        if (m_drag != NoHandle && m_doc == doc()) {
+            const QPointF d = e.pos - m_moveStart;
+            if (m_drag == MoveHandle)
+                m_origin = m_originStart + QPointF(std::round(d.x()), std::round(d.y()));
+            else if (m_drag == RadiusHandle) {
+                m_circleVec = e.pos - m_origin;
+                if (QLineF(QPointF(), m_circleVec).length() < 1)
+                    m_circleVec = QPointF(0, -1);
+            } else
+                m_ctrl[m_drag - CurveHandle0] = e.pos - m_origin;
             render();
             return;
         }
-        if (m_editing) {
-            QRectF box = v->imageToView(textBounds());
-            QPointF h = box.bottomRight() + QPointF(4, 4);
-            v->viewport()->setCursor(QLineF(h, e.viewPos).length() <= kHandleHit + 2 ? QCursor(Qt::SizeAllCursor) : cursor());
-        }
+        if (m_editing && m_doc == doc())
+            v->viewport()->setCursor(handleAt(v, e.viewPos) != NoHandle ? QCursor(Qt::SizeAllCursor) : cursor());
     }
 
-    void mouseRelease(CanvasView *, const ToolEvent &) override { m_moving = false; }
+    void mouseRelease(CanvasView *, const ToolEvent &) override { m_drag = NoHandle; }
 
     bool keyPress(QKeyEvent *e) override
     {
@@ -1974,7 +2452,7 @@ public:
         if (!m_editing)
             return;
         m_editing = false;
-        m_moving = false;
+        m_drag = NoHandle;
         bool empty = m_lines.join(QString()).isEmpty();
         if (m_doc == doc()) {
             if (empty) {
@@ -1986,40 +2464,67 @@ public:
             view()->updateOverlay();
         }
         m_backup = QImage();
+        m_layout.reset();
     }
 
     void reset() override
     {
         m_editing = false;
-        m_moving = false;
+        m_drag = NoHandle;
         m_backup = QImage();
+        m_layout.reset();
     }
 
     void paintOverlay(QPainter &p, CanvasView *v) override
     {
         if (!m_editing || m_doc != doc())
             return;
-        QRectF box = v->imageToView(textBounds());
+        const TextLayoutPath &l = lay();
         p.save();
-        p.setRenderHint(QPainter::Antialiasing, false);
-        p.setPen(QPen(QColor(0, 0, 0, 140), 1, Qt::DotLine));
         p.setBrush(Qt::NoBrush);
-        p.drawRect(box.adjusted(-2, -2, 2, 2));
+        if (warpMode() == TextWarp::None) {
+            p.setRenderHint(QPainter::Antialiasing, false);
+            p.setPen(QPen(QColor(0, 0, 0, 140), 1, Qt::DotLine));
+            p.drawRect(v->imageToView(textBounds()).adjusted(-2, -2, 2, 2));
+        } else {
+            // the path the text follows, plus the curve's control arms
+            p.setRenderHint(QPainter::Antialiasing, true);
+            const QPainterPath g = toView(v, l.guide());
+            p.setPen(QPen(QColor(255, 255, 255, 160), 1));
+            p.drawPath(g);
+            p.setPen(QPen(QColor(0, 0, 0, 160), 1, Qt::DashLine));
+            p.drawPath(g);
+            if (warpMode() == TextWarp::Curve) {
+                p.setPen(QPen(QColor(40, 90, 200, 180), 1));
+                p.drawLine(v->imageToView(m_origin + m_ctrl[0]), v->imageToView(m_origin + m_ctrl[1]));
+                p.drawLine(v->imageToView(m_origin + m_ctrl[3]), v->imageToView(m_origin + m_ctrl[2]));
+            } else if (warpMode() == TextWarp::Circle) {
+                p.setPen(QPen(QColor(40, 90, 200, 180), 1, Qt::DotLine));
+                p.drawLine(v->imageToView(m_origin), v->imageToView(m_origin + m_circleVec));
+                const QPointF c = v->imageToView(m_origin);
+                p.setPen(QPen(QColor(0, 0, 0, 180), 1));
+                p.drawLine(c - QPointF(4, 0), c + QPointF(4, 0));
+                p.drawLine(c - QPointF(0, 4), c + QPointF(0, 4));
+            }
+        }
         // caret
-        QFontMetricsF fm(font());
-        qreal lh = fm.lineSpacing();
-        qreal x = lineX(m_line) + fm.horizontalAdvance(m_lines[m_line].left(m_col));
-        QPointF a = v->imageToView(QPointF(x, m_origin.y() + m_line * lh));
-        QPointF b = v->imageToView(QPointF(x, m_origin.y() + (m_line + 1) * lh));
+        const QLineF c = l.caret(m_line, m_col);
+        const QPointF a = v->imageToView(c.p1()), b = v->imageToView(c.p2());
+        p.setRenderHint(QPainter::Antialiasing, warpMode() != TextWarp::None);
         p.setPen(QPen(Qt::black, 1));
         p.drawLine(a, b);
         p.setPen(QPen(Qt::white, 1));
         p.drawLine(a + QPointF(1, 0), b + QPointF(1, 0));
         p.restore();
-        drawHandle(p, box.bottomRight() + QPointF(4, 4));
+        for (int h : handles())
+            drawHandle(p, handlePos(v, h), h != MoveHandle);
     }
 
 private:
+    enum Handle { NoHandle = -1, MoveHandle = 0, RadiusHandle = 1, CurveHandle0 = 2 };
+
+    int warpMode() const { return std::clamp(settings().textWarp, 0, int(TextWarp::ModeCount) - 1); }
+
     QFont font() const
     {
         QFont f(settings().fontFamily);
@@ -2028,36 +2533,100 @@ private:
         f.setItalic(settings().italic);
         f.setUnderline(settings().underline);
         f.setStrikeOut(settings().strike);
+        if (settings().letterSpacing)
+            f.setLetterSpacing(QFont::AbsoluteSpacing, settings().letterSpacing);
         f.setStyleStrategy(settings().antialias ? QFont::PreferAntialias : QFont::NoAntialias);
         return f;
     }
 
-    qreal maxWidth() const
+    TextWarp warp() const
     {
-        QFontMetricsF fm(font());
-        qreal w = 0;
-        for (const QString &l : m_lines)
-            w = std::max(w, fm.horizontalAdvance(l));
+        TextWarp w;
+        w.mode = warpMode();
+        w.bend = settings().textBend;
+        w.flip = settings().textFlip;
+        w.center = m_origin;
+        w.radius = QLineF(QPointF(), m_circleVec).length();
+        w.angle = qRadiansToDegrees(std::atan2(m_circleVec.y(), m_circleVec.x()));
+        for (int i = 0; i < 4; ++i)
+            w.ctrl[i] = m_origin + m_ctrl[i];
         return w;
     }
 
-    qreal lineX(int i) const
+    const TextLayoutPath &lay()
     {
-        QFontMetricsF fm(font());
-        qreal w = fm.horizontalAdvance(m_lines[i]);
-        switch (settings().textAlign) {
-        case 1: return m_origin.x() - w / 2;
-        case 2: return m_origin.x() - w;
-        default: return m_origin.x();
+        if (!m_layout)
+            m_layout = std::make_unique<TextLayoutPath>(m_lines, font(), settings().textAlign, m_origin, warp());
+        return *m_layout;
+    }
+
+    QRectF textBounds()
+    {
+        const TextLayoutPath &l = lay();
+        if (warpMode() == TextWarp::None) {
+            qreal w = 2;
+            for (int i = 0; i < m_lines.size(); ++i)
+                w = std::max(w, l.caret(i, m_lines[i].size()).x1() - l.caret(i, 0).x1());
+            const int al = settings().textAlign;
+            const qreal x = al == 1 ? m_origin.x() - w / 2 : al == 2 ? m_origin.x() - w : m_origin.x();
+            return QRectF(x, m_origin.y(), w, QFontMetricsF(font()).lineSpacing() * m_lines.size());
+        }
+        QRectF r = l.path().boundingRect();
+        const QLineF c = l.caret(m_line, m_col);
+        r |= QRectF(c.p1(), c.p2()).normalized().adjusted(-1, -1, 1, 1);
+        return r;
+    }
+
+    QVector<int> handles() const
+    {
+        switch (warpMode()) {
+        case TextWarp::Circle: return {RadiusHandle};
+        case TextWarp::Curve: return {CurveHandle0, CurveHandle0 + 1, CurveHandle0 + 2, CurveHandle0 + 3};
+        default: return {MoveHandle};
         }
     }
 
-    QRectF textBounds() const
+    QPointF handlePos(CanvasView *v, int h)
     {
-        QFontMetricsF fm(font());
-        qreal w = std::max<qreal>(maxWidth(), 2);
-        qreal x = settings().textAlign == 1 ? m_origin.x() - w / 2 : settings().textAlign == 2 ? m_origin.x() - w : m_origin.x();
-        return QRectF(x, m_origin.y(), w, fm.lineSpacing() * m_lines.size());
+        switch (h) {
+        case MoveHandle: return v->imageToView(textBounds()).bottomRight() + QPointF(4, 4);
+        case RadiusHandle: return v->imageToView(m_origin + m_circleVec);
+        default: return v->imageToView(m_origin + m_ctrl[h - CurveHandle0]);
+        }
+    }
+
+    int handleAt(CanvasView *v, QPointF viewPos)
+    {
+        for (int h : handles())
+            if (QLineF(handlePos(v, h), viewPos).length() <= kHandleHit + 2)
+                return h;
+        // the circle's centre moves the whole text
+        if (warpMode() == TextWarp::Circle && QLineF(v->imageToView(m_origin), viewPos).length() <= kHandleHit + 2)
+            return MoveHandle;
+        return NoHandle;
+    }
+
+    bool onText(CanvasView *v, const ToolEvent &e)
+    {
+        if (warpMode() == TextWarp::None)
+            return v->imageToView(textBounds()).adjusted(-2, -2, 2, 2).contains(e.viewPos);
+        // warped text: near one of its characters (its box may cover a whole circle)
+        int line, col;
+        const TextLayoutPath &l = lay();
+        l.hit(e.pos, &line, &col);
+        const QLineF c(v->imageToView(l.caret(line, col).p1()), v->imageToView(l.caret(line, col).p2()));
+        return QLineF(c.center(), e.viewPos).length() <= std::max<qreal>(8, c.length());
+    }
+
+    static QPainterPath toView(CanvasView *v, const QPainterPath &path)
+    {
+        QPainterPath out;
+        for (int i = 0; i < path.elementCount(); ++i) {
+            const QPainterPath::Element el = path.elementAt(i);
+            const QPointF q = v->imageToView(QPointF(el.x, el.y));
+            el.isMoveTo() ? out.moveTo(q) : out.lineTo(q);
+        }
+        return out;
     }
 
     void insertText(const QString &t)
@@ -2078,32 +2647,13 @@ private:
         }
     }
 
-    void placeCaret(const QPointF &pos)
-    {
-        QFontMetricsF fm(font());
-        int line = std::clamp(int((pos.y() - m_origin.y()) / fm.lineSpacing()), 0, int(m_lines.size()) - 1);
-        m_line = line;
-        qreal x0 = lineX(line);
-        const QString &l = m_lines[line];
-        int best = 0;
-        qreal bestD = 1e9;
-        for (int i = 0; i <= l.size(); ++i) {
-            qreal d = std::fabs(x0 + fm.horizontalAdvance(l.left(i)) - pos.x());
-            if (d < bestD) { bestD = d; best = i; }
-        }
-        m_col = best;
-    }
-
     void render()
     {
         if (!m_editing || m_doc != doc())
             return;
+        m_layout.reset();
         QImage &layer = m_doc->activeImage();
-        QFont f = font();
-        QFontMetricsF fm(f);
-        QPainterPath text;
-        for (int i = 0; i < m_lines.size(); ++i)
-            text.addText(QPointF(lineX(i), m_origin.y() + i * fm.lineSpacing() + fm.ascent()), f, m_lines[i]);
+        QPainterPath text = lay().path();
         const QRectF editBox = textBounds();
         text = tiledPath(text, m_doc, settings());
         QRect bounds = (text.boundingRect() | editBox).adjusted(-4, -4, 4, 4).toAlignedRect().intersected(m_doc->rect());
@@ -2125,10 +2675,14 @@ private:
     Document *m_doc = nullptr;
     QImage m_backup;
     QPointF m_origin, m_moveStart, m_originStart;
+    QPointF m_circleVec;                 // Circle: from the centre to the handle (radius and start angle)
+    QPointF m_ctrl[4];                   // Curve: Bézier points relative to m_origin
     QStringList m_lines;
     int m_line = 0, m_col = 0;
-    bool m_editing = false, m_moving = false;
+    bool m_editing = false;
+    int m_drag = NoHandle;
     QRect m_lastRect;
+    std::unique_ptr<TextLayoutPath> m_layout;
 };
 
 // ============================================================ line / curve

@@ -40,6 +40,7 @@ enum ToolOption : quint32 {
     OptSides = 1 << 15,
     OptResample = 1 << 13,
     OptHardness = 1 << 14,
+    OptTextWarp = 1 << 16,
 };
 
 struct ToolEvent {
@@ -107,6 +108,36 @@ QImage floodMask(const QImage &src, QPoint seed, int tolerancePct, bool global, 
 QPainterPath maskToPath(const QImage &mask);
 QVector<QPointF> tileOffsets(const Document *d, const ToolSettings &s);
 QPainterPath combineSelection(const QPainterPath &oldSel, bool hadSel, const QPainterPath &newPath, int mode);
+
+// Text laid along a path: arc, circle, wave or a cubic Bézier curve
+struct TextWarp {
+    enum Mode { None, Arc, Circle, Wave, Curve, ModeCount };
+    int mode = None;
+    qreal bend = 50;              // Arc: % of a half circle (negative bends down); Wave: amplitude, % of the font size
+    bool flip = false;            // glyphs hang under the path; on a circle they also run counter-clockwise
+    QPointF center;               // Circle: centre
+    qreal radius = 100;           // Circle: radius
+    qreal angle = -90;            // Circle: where the text is anchored, degrees (-90 = top)
+    QPointF ctrl[4];              // Curve: Bézier start, control 1, control 2, end
+};
+QString textWarpName(int mode);
+
+// Lays `lines` out with `font`; `origin` is the alignment point of the first line's top
+// (align: 0 left, 1 centre, 2 right). Warped text ignores `origin` for Circle and Curve,
+// which carry their own geometry. Also gives caret positions and hit testing.
+class TextLayoutPath
+{
+public:
+    TextLayoutPath(const QStringList &lines, const QFont &font, int align, QPointF origin, const TextWarp &warp);
+    ~TextLayoutPath();
+    QPainterPath path() const;
+    QLineF caret(int line, int col) const;           // from the top of the glyphs to the bottom
+    void hit(QPointF pos, int *line, int *col) const;
+    QPainterPath guide() const;                      // the baseline the text follows (warped modes)
+private:
+    struct Impl;
+    Impl *d;
+};
 
 // Interface the Move Selected Pixels tool exposes for paste
 class MoveTool;
