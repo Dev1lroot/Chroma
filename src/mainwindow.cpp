@@ -2803,7 +2803,7 @@ void MainWindow::showPlugins()
 void MainWindow::showAbout()
 {
     QMessageBox::about(this, tr("About Chroma"),
-                       tr("<h2>Chroma 1.1</h2>"
+                       tr("<h2>Chroma 1.2</h2>"
                           "<p><b>Dev1lroot Software: Chroma</b></p>"
                           "<p>A free image editor for Linux with a classic, familiar workflow: "
                           "floating tool windows, layers with blend modes, unlimited history, "

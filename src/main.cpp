@@ -17,7 +17,7 @@ int main(int argc, char *argv[])
 {
     QApplication::setApplicationName("Chroma");
     QApplication::setOrganizationName("Dev1lroot Software");
-    QApplication::setApplicationVersion("1.1");
+    QApplication::setApplicationVersion("1.2");
     Log::start();   // (before the QApplication: what Qt says while starting is in the log too)
     QApplication app(argc, argv);
     QApplication::setDesktopFileName("chroma");
